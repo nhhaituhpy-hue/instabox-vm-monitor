@@ -223,7 +223,7 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	connectSrc := "'self'"
+	connectSrc := "'self' wss://api.instabox.sh"
 	if host := requestOriginHost(r); host != "" && !strings.ContainsAny(host, " ;\r\n") {
 		wsScheme := "ws://"
 		if isHTTPS(r) {

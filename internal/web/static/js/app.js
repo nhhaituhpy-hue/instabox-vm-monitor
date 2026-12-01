@@ -118,6 +118,11 @@ const ICONS = {
     { tag: 'polyline', points: '4 17 10 11 4 5' },
     { d: 'M12 19h8' }
   ]),
+  desktop: () => svgIcon([
+    { tag: 'rect', x: '2', y: '3', width: '20', height: '14', rx: '2' },
+    { d: 'M8 21h8' },
+    { d: 'M12 17v4' }
+  ]),
   expand: () => svgIcon([
     { tag: 'polyline', points: '15 3 21 3 21 9' },
     { tag: 'polyline', points: '9 21 3 21 3 15' },
@@ -1115,6 +1120,14 @@ function createVmCardController(initialVm) {
       openTerminalDialog(vm);
     }
   }, [ICONS.terminal()]);
+  const desktopBtn = el('button', {
+    type: 'button',
+    className: 'vm-inline-btn vm-inline-desktop',
+    onClick: (ev) => {
+      ev.stopPropagation();
+      openDesktopDialog(vm);
+    }
+  }, [ICONS.desktop()]);
   const renameBtn = el('button', {
     type: 'button',
     className: 'vm-inline-btn',
@@ -1139,7 +1152,7 @@ function createVmCardController(initialVm) {
       openDeleteMachineDialog(vm);
     }
   }, [ICONS.trash()]);
-  const nameRow = el('div', { className: 'vm-name-row' }, [nameBtn, terminalBtn, renameBtn, resizeBtn, deleteBtn]);
+  const nameRow = el('div', { className: 'vm-name-row' }, [nameBtn, terminalBtn, desktopBtn, renameBtn, resizeBtn, deleteBtn]);
 
   const aliasBadge = el('span', { className: 'badge' });
   const idBadge = el('span', { className: 'badge mono' });
@@ -1362,6 +1375,12 @@ function createVmCardController(initialVm) {
     if (terminalBtn.getAttribute('aria-label') !== termLabel) {
       terminalBtn.setAttribute('aria-label', termLabel);
       terminalBtn.title = termLabel;
+    }
+    const deskLabel = termAllowed ? `${t('openDesktop')}: ${vm.name}` : t('terminalStoppedHint');
+    desktopBtn.disabled = !termAllowed;
+    if (desktopBtn.getAttribute('aria-label') !== deskLabel) {
+      desktopBtn.setAttribute('aria-label', deskLabel);
+      desktopBtn.title = deskLabel;
     }
     const renameLabel = `${t('renameMachine')}: ${vm.name}`;
     if (renameBtn.getAttribute('aria-label') !== renameLabel) {
@@ -4577,6 +4596,227 @@ async function boot() {
   render();
   setInterval(updateLiveClocks, 1000);
   setInterval(refreshMachinesSilently, 15000);
+}
+
+
+
+// ============================================================
+// Desktop Streaming Dialog (noVNC RFB over instabox desktop link)
+// ============================================================
+
+let novncModulesPromise = null;
+function loadNovncModule() {
+  if (!novncModulesPromise) {
+    novncModulesPromise = import('/vendor/novnc/core/rfb.js');
+  }
+  return novncModulesPromise;
+}
+
+let desktopDialog = null;
+let desktopSessionState = null;
+
+function disposeDesktopSession() {
+  if (!desktopSessionState) return;
+  const st = desktopSessionState;
+  st.disposed = true;
+  try { st.rfb?.disconnect(); } catch {}
+  if (st.machineId && !st.revokeFailed) {
+    apiFetch(`/api/machines/${encodeURIComponent(st.accountId)}/${encodeURIComponent(st.machineId)}/desktop/link`, { method: 'DELETE' })
+      .catch(() => {});
+  }
+  desktopSessionState = null;
+}
+
+function desktopTokenFromLink(url) {
+  try {
+    const frag = new URL(url).hash || '';
+    const m = frag.match(/token=([^&]+)/);
+    return m ? m[1] : '';
+  } catch { return ''; }
+}
+
+async function openDesktopDialog(vm) {
+  disposeDesktopSession();
+
+  if (!desktopDialog) {
+    desktopDialog = el('dialog', {
+      className: 'app-dialog terminal-dialog desktop-dialog',
+      'aria-labelledby': 'desktop-dialog-title'
+    });
+    desktopDialog.addEventListener('close', () => {
+      desktopDialog.classList.remove('is-fullscreen');
+      disposeDesktopSession();
+    });
+    document.body.append(desktopDialog);
+  }
+
+  const titleEl = el('h2', { id: 'desktop-dialog-title', textContent: vm.name });
+  const statusPill = el('span', { className: 'terminal-status-pill', dataset: { state: 'connecting' }, textContent: t('desktopStatusConnecting') });
+  const subtitleEl = el('div', { className: 'hint mono', textContent: `${vm.accountAlias || vm.accountId} · ${vm.id}` });
+
+  let viewOnly = true;
+  const viewToggleBtn = el('button', {
+    type: 'button',
+    className: 'btn',
+    textContent: t('desktopModeView')
+  });
+  const reconnectBtn = el('button', {
+    type: 'button',
+    className: 'btn',
+    textContent: t('terminalReconnect')
+  });
+  const fsIconHost = el('span', { style: 'display:inline-flex;' }, [ICONS.expand()]);
+  const fsBtn = el('button', {
+    type: 'button',
+    className: 'btn btn-icon-only',
+    title: t('terminalFullscreen'),
+    'aria-label': t('terminalFullscreen')
+  }, [fsIconHost]);
+  fsBtn.addEventListener('click', () => {
+    const full = desktopDialog.classList.toggle('is-fullscreen');
+    fsIconHost.replaceChildren(full ? ICONS.compress() : ICONS.expand());
+    fsBtn.title = full ? t('terminalExitFullscreen') : t('terminalFullscreen');
+    fsBtn.setAttribute('aria-label', fsBtn.title);
+  });
+  const closeBtn = el('button', {
+    type: 'button',
+    className: 'btn btn-icon-only',
+    title: t('close'),
+    'aria-label': t('close'),
+    onClick: () => desktopDialog.close()
+  }, [ICONS.close()]);
+
+  const header = el('div', { className: 'dialog-header terminal-head' }, [
+    el('div', { className: 'terminal-head-left' }, [
+      ICONS.desktop(),
+      el('div', { style: 'min-inline-size:0;' }, [
+        el('div', { className: 'terminal-title-row' }, [titleEl, statusPill]),
+        subtitleEl
+      ])
+    ]),
+    el('div', { className: 'terminal-controls' }, [
+      viewToggleBtn,
+      reconnectBtn,
+      fsBtn,
+      closeBtn
+    ])
+  ]);
+
+  const bannerText = el('span');
+  const banner = el('div', { className: 'terminal-banner', role: 'status', hidden: true }, [bannerText]);
+  const stage = el('div', { className: 'terminal-stage desktop-stage' });
+  const screenHost = el('div', { className: 'desktop-screen', tabindex: '-1' });
+  stage.append(screenHost);
+  const sizeBadge = el('span', { className: 'hint mono', textContent: '' });
+  const footerNote = el('span', { className: 'hint', textContent: t('desktopStreamNote') });
+
+  const body = el('div', { className: 'terminal-body desktop-body' }, [
+    banner,
+    stage,
+    el('div', { className: 'terminal-footer' }, [footerNote, sizeBadge])
+  ]);
+
+  desktopDialog.replaceChildren(el('div', { className: 'dialog-inner' }, [header, body]));
+  desktopDialog.classList.remove('is-fullscreen');
+  if (!desktopDialog.open) desktopDialog.showModal();
+
+  const setStatus = (stKey, labelText) => {
+    statusPill.dataset.state = stKey;
+    statusPill.textContent = labelText;
+  };
+  const showBanner = (msg, kind = 'error') => {
+    banner.hidden = false;
+    banner.dataset.kind = kind;
+    bannerText.textContent = msg;
+  };
+  const hideBanner = () => { banner.hidden = true; };
+
+  async function connect() {
+    disposeDesktopSession();
+    screenHost.replaceChildren();
+    setStatus('connecting', t('desktopStatusConnecting'));
+    hideBanner();
+
+    try {
+      const base = `/api/machines/${encodeURIComponent(vm.accountId)}/${encodeURIComponent(vm.id)}`;
+
+      const d = await apiFetch(`${base}/desktop`, { method: 'POST', body: JSON.stringify({ action: 'status' }) });
+      if (!d.installed) {
+        setStatus('disconnected', t('desktopNotInstalled'));
+        showBanner(t('desktopNotInstalledHint'), 'error');
+        return;
+      }
+      if (!d.running) {
+        const started = await apiFetch(`${base}/desktop`, {
+          method: 'POST',
+          body: JSON.stringify({ action: 'start', width: 1280, height: 800 })
+        });
+        if (!started.running) {
+          setStatus('disconnected', t('desktopStartFailed'));
+          showBanner(started.hint || t('desktopStartFailedHint'), 'error');
+          return;
+        }
+      }
+
+      const link = await apiFetch(`${base}/desktop/link`, {
+        method: 'POST',
+        body: JSON.stringify({ ttlSeconds: 3600, viewOnly })
+      });
+      const token = desktopTokenFromLink(link.url || '');
+      if (!token) {
+        throw new Error(t('desktopNoToken'));
+      }
+
+      const RFB = (await loadNovncModule()).default;
+      const wsUrl = `wss://api.instabox.sh/v1/machines/${encodeURIComponent(vm.id)}/vnc`;
+      const rfb = new RFB(screenHost, wsUrl, {
+        wsProtocols: ['instabox-desktop.v1', `instabox-token.${token}`]
+      });
+      rfb.scaleViewport = true;
+      rfb.clipViewport = true;
+
+      desktopSessionState = {
+        vm, accountId: vm.accountId, machineId: vm.id,
+        rfb, viewOnly, disposed: false, revokeFailed: false
+      };
+
+      rfb.addEventListener('connect', () => {
+        if (!desktopSessionState || desktopSessionState.disposed) return;
+        setStatus('connected', t('desktopStatusConnected'));
+        hideBanner();
+        sizeBadge.textContent = `${rfb._rfbWidth || 1280}×${rfb._rfbHeight || 800} · ${viewOnly ? t('desktopModeView') : t('desktopModeControl')}`;
+        screenHost.focus();
+      });
+      rfb.addEventListener('disconnect', (ev) => {
+        if (!desktopSessionState || desktopSessionState.disposed) return;
+        setStatus('disconnected', t('terminalStatusDisconnected'));
+        const reason = ev?.detail?.clean ? '' : t('desktopDisconnectedHint');
+        if (reason) showBanner(reason, 'error');
+      });
+      rfb.addEventListener('desktopname', (ev) => {
+        if (ev?.detail?.name) titleEl.textContent = `${vm.name} · ${ev.detail.name}`;
+      });
+      rfb.addEventListener('securityfailure', () => {
+        if (!desktopSessionState || desktopSessionState.disposed) return;
+        desktopSessionState.revokeFailed = true;
+        setStatus('disconnected', t('desktopAuthFailed'));
+        showBanner(t('desktopAuthFailedHint'), 'error');
+      });
+    } catch (err) {
+      setStatus('disconnected', t('desktopStatusError'));
+      showBanner(err.message || String(err), 'error');
+    }
+  }
+
+  viewToggleBtn.addEventListener('click', () => {
+    viewOnly = !viewOnly;
+    viewToggleBtn.textContent = viewOnly ? t('desktopModeView') : t('desktopModeControl');
+    viewToggleBtn.classList.toggle('btn-primary', !viewOnly);
+    connect();
+  });
+  reconnectBtn.addEventListener('click', () => connect());
+
+  connect();
 }
 
 boot();

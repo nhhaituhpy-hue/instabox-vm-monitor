@@ -2685,6 +2685,40 @@ select.input {
   border-color: var(--ok-border);
 }
 
+/* Desktop streaming dialog (noVNC) */
+.vm-inline-desktop:hover:not(:disabled) {
+  color: var(--accent, var(--ok));
+  background: var(--accent-soft, var(--ok-soft));
+  border-color: var(--accent-border, var(--ok-border));
+}
+
+.desktop-dialog .desktop-body {
+  gap: 0.65rem;
+}
+.desktop-stage {
+  background: #0b0f14;
+  border-radius: 0.55rem;
+  overflow: hidden;
+  position: relative;
+  min-block-size: 240px;
+  block-size: min(62dvh, 720px);
+}
+.terminal-dialog.is-fullscreen .desktop-stage {
+  block-size: auto;
+  flex: 1 1 auto;
+  min-block-size: 240px;
+}
+.desktop-screen {
+  position: absolute;
+  inset: 0;
+  outline: none;
+  overflow: hidden;
+}
+.desktop-screen canvas {
+  display: block;
+}
+
+
 .vm-inline-btn:disabled {
   opacity: 0.36;
   cursor: not-allowed;
