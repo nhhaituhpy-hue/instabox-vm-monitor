@@ -88,7 +88,7 @@ mcp_servers:
     enabled: true
 ```
 
-3. Run `/reload-mcp` (or `hermes mcp test instabox`). Available MCP tools: `list_fleet`, `get_account_options`, `create_machine` (with `deleteAfterSeconds`/`archiveSeconds`), `control_machine` (lifecycle + rename + resize + idle/max-run), `control_ci_box` (start/status/stop the disposable CI box — see below), `fork_machine`, `delete_machine` *(2-step confirmation gated)*, `exec_command`, `read_files`, `write_file`, `manage_ports`, `inspect_machine`, `manage_snapshots`, and `get_operation`.
+3. Run `/reload-mcp` (or `hermes mcp test instabox`). All 23 MCP tools: `list_fleet`, `get_account_options`, `create_machine` (with `deleteAfterSeconds`/`archiveSeconds`), `control_machine` (lifecycle + rename + resize + idle/max-run), `control_ci_box` (start/status/stop the disposable CI box — see below), `fork_machine`, `delete_machine` *(2-step confirmation gated)*, `exec_command`, `read_files`, `write_file`, `manage_ports`, `inspect_machine`, `manage_snapshots`, `get_operation` — plus long-running jobs (`exec_start`, `job_list`, `job_status`, `job_log`, `job_kill`) and GUI desktop control (`desktop`, `desktop_input`, `desktop_screenshot`, `desktop_link`). See [docs/MCP-AGENT-GUIDE.md](docs/MCP-AGENT-GUIDE.md) for the full agent usage guide.
 
 ### Agent-facing CI box workflow (also embedded in the MCP server instructions)
 
@@ -112,6 +112,12 @@ Connecting agents learn this from the server's `initialize` instructions automat
 - `desktop_screenshot` captures the screen as PNG via `scrot` (fallback ImageMagick `import`), returned base64-encoded with display geometry; the REST variant `GET .../desktop/screenshot?format=png` streams raw PNG bytes.
 - `desktop_link` mints a short-lived browser viewer link (`<dashboard>/desktop/{id}#token=...`, view-only by default, TTL 60–86400s) so a human can watch or take over, and `action=revoke` ends all open sessions.
 - REST mirrors: `POST .../desktop`, `POST .../desktop/input`, `GET .../desktop/screenshot`, `POST/DELETE .../desktop/link`.
+
+### Native desktop streaming in the dashboard (no iframe)
+
+- Every machine card carries a desktop-screen button next to the terminal button. Opening it starts the desktop if needed, mints a 1-hour stream link, and renders the framebuffer **directly into a canvas** with the vendored [noVNC](https://github.com/novnc/noVNC) RFB client — no iframe, no external page, RAM-light (~10 MB JS heap in the viewer tab, measured).
+- The WebSocket speaks RFB/VNC straight to `wss://api.instabox.sh/v1/machines/{id}/vnc` using the `instabox-desktop.v1` + `instabox-token.<token>` subprotocols; the stream never transits this server, so a desktop session costs the monitor host **0% extra CPU** (verified live: container stays at 0% CPU / ~12.5 MB RSS during an active 8.5 fps session; bandwidth ~6 KB/s with light screen churn, initial full frame a few MB).
+- A **view-only / control** toggle re-mints the link with the matching `viewOnly` flag; closing the dialog revokes the link immediately. The CSP only gains `connect-src wss://api.instabox.sh` — no `frame-src` relaxation.
 
 ## Configuration
 

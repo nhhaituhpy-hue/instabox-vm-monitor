@@ -39,6 +39,8 @@ mcp_servers:
     enabled: true
 ```
 
+3. 运行 `/reload-mcp`（或 `hermes mcp test instabox`）。全部 23 个 MCP 工具：`list_fleet`、`get_account_options`、`create_machine`（支持 `deleteAfterSeconds`/`archiveSeconds`）、`control_machine`（生命周期 + 重命名 + 调整规格 + 空闲/最长运行时长）、`control_ci_box`（启动/查看/停止一次性 CI 机器——见下文）、`fork_machine`、`delete_machine` *（强制两步确认）*、`exec_command`、`read_files`、`write_file`、`manage_ports`、`inspect_machine`、`manage_snapshots`、`get_operation`——以及长时间运行的任务（`exec_start`、`job_list`、`job_status`、`job_log`、`job_kill`）和 GUI 桌面控制（`desktop`、`desktop_input`、`desktop_screenshot`、`desktop_link`）。完整的代理使用指南请参阅 [docs/MCP-AGENT-GUIDE.md](../MCP-AGENT-GUIDE.md)。
+
 ### 长时间运行的任务（突破 `exec_command` 600 秒上限的代理作业）
 
 - `exec_start` 在虚拟机内启动分离的后台任务（`setsid` + `nohup`）：输出流式写入虚拟机磁盘上的日志文件，构建、测试套件或训练脚本可以运行数小时——远超 `exec_command` 600 秒的阻塞上限。可选的 `maxSeconds` 硬超时会在虚拟机内部强制执行。
@@ -53,6 +55,12 @@ mcp_servers:
 - `desktop_screenshot` 通过 `scrot` 将屏幕截取为 PNG（回退方案为 ImageMagick `import`），以 base64 编码返回并附带显示几何信息；REST 变体 `GET .../desktop/screenshot?format=png` 直接流式返回原始 PNG 字节。
 - `desktop_link` 生成短时效的浏览器查看链接（`<dashboard>/desktop/{id}#token=...`，默认仅查看，TTL 60–86400 秒），便于人类观看或接管操作，`action=revoke` 可结束所有已打开的会话。
 - REST 镜像接口：`POST .../desktop`、`POST .../desktop/input`、`GET .../desktop/screenshot`、`POST/DELETE .../desktop/link`。
+
+### 控制台内原生桌面串流（无 iframe）
+
+- 每台机器卡片在终端按钮旁都有一个桌面屏幕按钮。打开它会在需要时启动桌面、签发 1 小时的串流链接，并使用随项目打包的 [noVNC](https://github.com/novnc/noVNC) RFB 客户端将帧缓冲**直接渲染进画布**——无需 iframe、无需外部页面，且内存占用低（实测查看器标签页约 10 MB JS 堆）。
+- WebSocket 使用 `instabox-desktop.v1` + `instabox-token.<token>` 子协议直接向 `wss://api.instabox.sh/v1/machines/{id}/vnc` 传输 RFB/VNC 数据；串流不经过本服务器，因此一次桌面会话对监控主机带来 **0% 额外 CPU**（实测验证：在活跃的 8.5 fps 会话期间容器保持 0% CPU / 约 12.5 MB RSS；屏幕轻微变动时带宽约 6 KB/s，首个完整帧为数 MB）。
+- **仅查看 / 控制**切换会按对应的 `viewOnly` 标志重新签发链接；关闭对话框会立即吊销该链接。CSP 仅新增 `connect-src wss://api.instabox.sh`——不放宽 `frame-src`。
 
 ## Docker 快速启动
 

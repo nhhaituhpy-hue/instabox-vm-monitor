@@ -23,6 +23,24 @@
 - **サービス API キー (`ibmon_*`) ＆リモート MCP (`/mcp`)**：**メニュー → APIキー & MCP** から SHA-256 ハッシュ化 Bearer トークンを発行・無効化し、Hermes Agent やスクリプトから保存済み VM を操作可能（元の `ibk_*` キーは非公開）。API/MCP 経由の VM 削除は 5 分間有効の単発確認トークンによる 2 段階確認を必須化。
 - **Modern Web & PWA**：Google Sans フォント、ライト/ダーク/システム切替、SVG/PNG アイコン、マニフェスト、11言語 UI 対応。
 
+## Hermes Agent の接続（リモート MCP）
+
+1. Web ダッシュボードにサインインし、**メニュー → APIキー & MCP** を開いて新しい API キーを作成します（`ibmon_...` の生トークンは一度だけ表示されます）。
+2. Streamable HTTP MCP サーバーを `~/.hermes/config.yaml` に追加します（トークンは `~/.hermes/.env` に `MCP_INSTABOX_API_KEY` として保存）：
+
+```yaml
+mcp_servers:
+  instabox:
+    url: "https://your-monitor-host/mcp"
+    headers:
+      Authorization: "Bearer ${MCP_INSTABOX_API_KEY}"
+    timeout: 620
+    connect_timeout: 60
+    enabled: true
+```
+
+3. `/reload-mcp` を実行します（または `hermes mcp test instabox`）。全 23 個の MCP ツール：`list_fleet`、`get_account_options`、`create_machine`（`deleteAfterSeconds`/`archiveSeconds` 対応）、`control_machine`（ライフサイクル + 名前変更 + リサイズ + アイドル/最大実行）、`control_ci_box`（使い捨て CI ボックスの start/status/stop — 後述）、`fork_machine`、`delete_machine` *（2 段階確認ゲート付き）*、`exec_command`、`read_files`、`write_file`、`manage_ports`、`inspect_machine`、`manage_snapshots`、`get_operation` — さらに長時間実行ジョブ（`exec_start`、`job_list`、`job_status`、`job_log`、`job_kill`）と GUI デスクトップ制御（`desktop`、`desktop_input`、`desktop_screenshot`、`desktop_link`）。エージェント向けの完全な使用ガイドは [docs/MCP-AGENT-GUIDE.md](../MCP-AGENT-GUIDE.md) を参照してください。
+
 ### 長時間実行ジョブ（`exec_command` の 600 秒上限を超えるエージェント処理）
 
 - `exec_start` は VM 内で切り離されたバックグラウンドジョブを起動します（`setsid` + `nohup`）。出力は VM ディスク上のログファイルにストリーミングされるため、ビルド・テストスイート・学習スクリプトを `exec_command` の 600 秒ブロッキング制限をはるかに超えて数時間実行できます。オプションの `maxSeconds` ハードタイムアウトは VM 内で強制されます。
@@ -37,6 +55,12 @@
 - `desktop_screenshot` は `scrot` で画面を PNG としてキャプチャし（フォールバックは ImageMagick `import`）、画面ジオメトリ付きで base64 エンコードして返します。REST 版 `GET .../desktop/screenshot?format=png` は生の PNG バイトをストリーミングします。
 - `desktop_link` は短命のブラウザビューアリンク（`<dashboard>/desktop/{id}#token=...`、デフォルトは閲覧専用、TTL 60–86400 秒）を発行し、人間が視聴・操作を引き継げます。`action=revoke` で開いている全セッションを終了します。
 - REST ミラー：`POST .../desktop`、`POST .../desktop/input`、`GET .../desktop/screenshot`、`POST/DELETE .../desktop/link`。
+
+### ダッシュボードでのネイティブデスクトップストリーミング（iframe 不使用）
+
+- 各マシンカードにはターミナルボタンの隣にデスクトップ画面ボタンがあります。開くと必要に応じてデスクトップを起動し、1 時間有効なストリームリンクを発行して、vendored 版 [noVNC](https://github.com/novnc/noVNC) RFB クライアントでフレームバッファを**キャンバスへ直接描画**します — iframe なし、外部ページなし、RAM 軽量（ビューアタブの JS ヒープ約 10 MB、実測）。
+- WebSocket は `instabox-desktop.v1` + `instabox-token.<token>` サブプロトコルを使って `wss://api.instabox.sh/v1/machines/{id}/vnc` へ直接 RFB/VNC を話します。ストリームはこのサーバーを経由しないため、デスクトップセッションはモニターホストに **0% の追加 CPU** しかかかりません（実測検証済み：8.5 fps のアクティブセッション中もコンテナは 0% CPU / 約 12.5 MB RSS を維持。帯域は軽い画面変化で約 6 KB/s、最初のフルフレームは数 MB）。
+- **閲覧専用 / 操作**トグルは対応する `viewOnly` フラグでリンクを再発行し、ダイアログを閉じるとリンクは即座に失効します。CSP は `connect-src wss://api.instabox.sh` のみ追加 — `frame-src` の緩和はありません。
 
 ## クイックスタート (Docker)
 

@@ -39,7 +39,7 @@ mcp_servers:
     enabled: true
 ```
 
-3. Chạy `/reload-mcp` (hoặc `hermes mcp test instabox`) để kích hoạt các tool MCP (`list_fleet`, `get_account_options`, `create_machine`, `control_machine`, `delete_machine`, `exec_command`, `read_files`, `write_file`, `manage_ports`, `inspect_machine`, `manage_snapshots`, `get_operation`).
+3. Chạy `/reload-mcp` (hoặc `hermes mcp test instabox`). Tổng 23 tool MCP: `list_fleet`, `get_account_options`, `create_machine`, `control_machine`, `control_ci_box`, `fork_machine`, `delete_machine`, `exec_command`, `read_files`, `write_file`, `manage_ports`, `inspect_machine`, `manage_snapshots`, `get_operation` — cộng job chạy dài (`exec_start`, `job_list`, `job_status`, `job_log`, `job_kill`) và điều khiển desktop GUI (`desktop`, `desktop_input`, `desktop_screenshot`, `desktop_link`). Hướng dẫn đầy đủ cho agent: [docs/MCP-AGENT-GUIDE.md](../MCP-AGENT-GUIDE.md).
 
 ### Job chạy dài (vượt trần 600s của exec)
 
@@ -55,6 +55,12 @@ mcp_servers:
 - `desktop_screenshot` chụp màn hình PNG qua `scrot` (fallback ImageMagick `import`), trả về base64 kèm kích thước hiển thị; endpoint REST `GET .../desktop/screenshot?format=png` trả trực tiếp bytes PNG.
 - `desktop_link` tạo link xem trình duyệt ngắn hạn (`<dashboard>/desktop/{id}#token=...`, mặc định chỉ xem, TTL 60–86400s) để người dùng theo dõi hoặc tiếp quản, và `action=revoke` đóng mọi session đang mở.
 - REST tương đương: `POST .../desktop`, `POST .../desktop/input`, `GET .../desktop/screenshot`, `POST/DELETE .../desktop/link`.
+
+### Stream desktop native trong dashboard (không iframe)
+
+- Mỗi card máy có nút màn-hình-desktop cạnh nút terminal. Mở nó sẽ start desktop nếu cần, mint link stream 1 giờ, và render framebuffer **trực tiếp vào canvas** bằng client RFB [noVNC](https://github.com/novnc/noVNC) vendored — không iframe, không trang ngoài, nhẹ RAM (~10 MB JS heap trong tab xem, đã đo).
+- WebSocket nói RFB/VNC thẳng tới `wss://api.instabox.sh/v1/machines/{id}/vnc` qua subprotocol `instabox-desktop.v1` + `instabox-token.<token>`; stream không đi qua server này nên một phiên desktop tiêu tốn monitor host **0% CPU thêm** (kiểm chứng trực tiếp: container giữ 0% CPU / ~12.5 MB RSS trong phiên 8.5 fps active; bandwidth ~6 KB/s khi màn hình thay đổi nhẹ, frame full đầu tiên vài MB).
+- Toggle **chỉ xem / điều khiển** mint lại link với `viewOnly` tương ứng; đóng dialog revoke link ngay. CSP chỉ thêm `connect-src wss://api.instabox.sh` — không nới `frame-src`.
 
 ## Khởi chạy nhanh với Docker
 

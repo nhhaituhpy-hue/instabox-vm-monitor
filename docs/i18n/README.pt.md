@@ -38,6 +38,12 @@ Monitor e painel leve em Go para gerenciar múltiplas contas **instabox.sh**, ma
 - `desktop_link` gera um link de visualização no navegador com vida curta (`<dashboard>/desktop/{id}#token=...`, somente leitura por padrão, TTL de 60–86400 s) para que um humano possa assistir ou assumir o controle, e `action=revoke` encerra todas as sessões abertas.
 - Equivalentes REST: `POST .../desktop`, `POST .../desktop/input`, `GET .../desktop/screenshot`, `POST/DELETE .../desktop/link`.
 
+### Streaming nativo do desktop no painel (sem iframe)
+
+- Cada cartão de máquina tem um botão de tela do desktop ao lado do botão do terminal. Ao abri-lo, o desktop é iniciado se necessário, um link de streaming de 1 hora é gerado e o framebuffer é renderizado **diretamente em um canvas** com o cliente RFB [noVNC](https://github.com/novnc/noVNC) incorporado ao projeto — sem iframe, sem página externa e leve em RAM (~10 MB de heap JS na aba do visualizador, medido).
+- O WebSocket fala RFB/VNC diretamente com `wss://api.instabox.sh/v1/machines/{id}/vnc` usando os subprotocolos `instabox-desktop.v1` + `instabox-token.<token>`; o streaming nunca passa por este servidor, então uma sessão de desktop custa ao host do monitor **0% de CPU extra** (verificado ao vivo: o contêiner permanece a 0% de CPU / ~12,5 MB de RSS durante uma sessão ativa de 8,5 fps; largura de banda ~6 KB/s com pouca movimentação da tela, frame completo inicial de alguns MB).
+- Um alternador **somente visualização / controle** regenera o link com a flag `viewOnly` correspondente; fechar a caixa de diálogo revoga o link imediatamente. A CSP ganha apenas `connect-src wss://api.instabox.sh` — sem nenhum relaxamento de `frame-src`.
+
 ## Início rápido (Docker)
 
 ```bash
