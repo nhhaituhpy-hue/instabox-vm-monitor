@@ -126,8 +126,11 @@ func parseProbe(stdout string) jobProbe {
 	return p
 }
 
+// jobDir returns a shell expression (not a literal) for the job directory so
+// that $HOME expands when the probe/kill/log commands run in the guest shell.
+// Do NOT pass the result through shellQuote — that would neutralize $HOME.
 func jobDir(jobID string) string {
-	return "$HOME/.ibmon/jobs/" + jobID
+	return `"$HOME"/.ibmon/jobs/` + jobID
 }
 
 type StartJobInput struct {
@@ -277,7 +280,7 @@ type JobStatus struct {
 
 // RefreshJob probes the VM for the real state of a job and reconciles the DB.
 func (s *Server) RefreshJob(ctx context.Context, rec *store.JobRecord) (*JobStatus, error) {
-	probeCmd := fmt.Sprintf(statusProbe, shellQuote(jobDir(rec.ID)), rec.PID)
+	probeCmd := fmt.Sprintf(statusProbe, jobDir(rec.ID), rec.PID)
 	res, err := s.poller.ExecMachine(ctx, rec.AccountID, rec.MachineID, instabox.ExecInput{Cmd: probeCmd, TimeoutSeconds: 30})
 	if err != nil {
 		if rec.Status == "running" {
@@ -332,7 +335,7 @@ func (s *Server) JobLog(ctx context.Context, rec *store.JobRecord, maxBytes int6
 	}
 	readCmd := fmt.Sprintf(
 		`f=%s; sz=$(stat -c%%s "$f" 2>/dev/null || echo 0); off=$(( sz > %d ? sz - %d : 0 )); tail -c +$((off+1)) "$f" 2>/dev/null | head -c %d`,
-		shellQuote(jobDir(rec.ID)+"/output.log"), maxBytes, maxBytes, maxBytes,
+		jobDir(rec.ID)+"/output.log", maxBytes, maxBytes, maxBytes,
 	)
 	res, err := s.poller.ExecMachine(ctx, rec.AccountID, rec.MachineID, instabox.ExecInput{Cmd: readCmd, TimeoutSeconds: 30})
 	if err != nil {
@@ -360,7 +363,7 @@ if kill -0 "$pid" 2>/dev/null; then
 fi
 DIR=%s
 if [ ! -f "$DIR/exit" ]; then echo "exit=143" > "$DIR/exit"; echo "ended=$(date +%%s)" >> "$DIR/exit"; echo "timeout=0" >> "$DIR/exit"; fi
-echo "killed=1"`, rec.PID, sig, sig, grace, shellQuote(jobDir(rec.ID)))
+echo "killed=1"`, rec.PID, sig, sig, grace, jobDir(rec.ID))
 	_, err := s.poller.ExecMachine(ctx, rec.AccountID, rec.MachineID, instabox.ExecInput{Cmd: killCmd, TimeoutSeconds: 30})
 	if err != nil {
 		return err
