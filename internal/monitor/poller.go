@@ -841,6 +841,38 @@ func (p *Poller) WriteMachineFile(ctx context.Context, accountID, machineID, fil
 	return p.client.WriteMachineFile(ctx, apiKey, machineID, filePath, mode, parents, content)
 }
 
+func (p *Poller) ReadMachineFileContent(ctx context.Context, accountID, machineID, filePath string, offset, length int64) ([]byte, error) {
+	apiKey, err := p.resolveMachineKey(ctx, accountID, machineID)
+	if err != nil {
+		return nil, err
+	}
+	return p.client.ReadMachineFileContent(ctx, apiKey, machineID, filePath, offset, length)
+}
+
+func (p *Poller) MachineDesktop(ctx context.Context, accountID, machineID string, in instabox.DesktopInput) (*instabox.Desktop, error) {
+	apiKey, err := p.resolveMachineKey(ctx, accountID, machineID)
+	if err != nil {
+		return nil, err
+	}
+	return p.client.MachineDesktop(ctx, apiKey, machineID, in)
+}
+
+func (p *Poller) CreateDesktopStream(ctx context.Context, accountID, machineID string, in instabox.DesktopStreamInput) (*instabox.DesktopStream, error) {
+	apiKey, err := p.resolveMachineKey(ctx, accountID, machineID)
+	if err != nil {
+		return nil, err
+	}
+	return p.client.CreateDesktopStream(ctx, apiKey, machineID, in)
+}
+
+func (p *Poller) RevokeDesktopStreams(ctx context.Context, accountID, machineID string) error {
+	apiKey, err := p.resolveMachineKey(ctx, accountID, machineID)
+	if err != nil {
+		return err
+	}
+	return p.client.RevokeDesktopStreams(ctx, apiKey, machineID)
+}
+
 func (p *Poller) ListMachinePorts(ctx context.Context, accountID, machineID string) (*instabox.PublicPortList, error) {
 	apiKey, err := p.resolveMachineKey(ctx, accountID, machineID)
 	if err != nil {

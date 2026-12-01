@@ -20,8 +20,23 @@ Monitor e painel leve em Go para gerenciar múltiplas contas **instabox.sh**, ma
 - **Modo manter ativo por VM (`keepalive`)**: renovação automática de lease `ibmon-keepalive` (3600 s), reativação após pausa por ociosidade, reinício preventivo antes do limite de 8 h / `maxRunMinutes` e respeito às paradas manuais.
 - **4 botões apenas com ícones SVG + tooltip**: Acordar, Pausar, Iniciar e Parar imediatamente via API oficial `instabox.sh`.
 - **Relógio em tempo real e gráficos estilo Beszel**: cronômetro `runStartedAt`, uso mensal e gráficos de CPU, RAM, Disco (`/` e `/data`), Rede e E/S de disco (coleta a cada 30 s, backfill de 24 h, retenção 7 dias).
-- **Chaves API de serviço (`ibmon_*`) e MCP Remoto (`/mcp`)**: gere e revogue tokens Bearer com hash SHA-256 em **Menu → Chaves API e MCP** para que o Hermes Agent ou scripts controlem todas as VMs (12 ferramentas MCP + API REST) sem expor as chaves `ibk_*`. A exclusão via API/MCP exige token de confirmação de uso único (5 min).
+- **Chaves API de serviço (`ibmon_*`) e MCP Remoto (`/mcp`)**: gere e revogue tokens Bearer com hash SHA-256 em **Menu → Chaves API e MCP** para que o Hermes Agent ou scripts controlem todas as VMs (23 ferramentas MCP + API REST) sem expor as chaves `ibk_*`. A exclusão via API/MCP exige token de confirmação de uso único (5 min).
 - **PWA e 11 idiomas**: fonte Google Sans, tema Claro/Escuro/Sistema, ícones e manifesto web.
+
+### Tarefas de longa duração (trabalho do agente além do limite de 600 s de execução)
+
+- `exec_start` inicia uma tarefa em segundo plano desanexada dentro da VM (`setsid` + `nohup`): a saída é gravada em um arquivo de log no disco da VM, permitindo que builds, suítes de testes ou scripts de treinamento rodem por horas — muito além do limite bloqueante de 600 segundos de `exec_command`. Um tempo máximo opcional `maxSeconds` é aplicado dentro da VM.
+- `job_list` / `job_status` / `job_log` acompanham cada tarefa: uma sonda em tempo real reconcilia `running` → `exited` / `failed` / `timed_out` / `killed` / `lost` com o código de saída, o tamanho do log e o final do log (mantidos no banco de dados do monitor, os 200 mais recentes por máquina).
+- `job_kill` encerra todo o grupo de processos de uma tarefa em execução (`SIGTERM` → tolerância → `SIGKILL`, ou `SIGKILL` imediato com `force=true`).
+- Equivalentes REST: `POST/GET /api/machines/{accountId}/{machineId}/jobs`, `GET .../jobs/{jobId}`, `GET .../jobs/{jobId}/log`, `POST .../jobs/{jobId}/kill`.
+
+### Controle do desktop gráfico (computer-use do agente)
+
+- `desktop` gerencia o desktop gráfico da VM (Xvfb + Xfce + Chromium + VNC): `status` → `install` (instalação única de pacotes) → `start` (com tela configurável de 800–2560 × 600–1600) — além de `takeover` / `handback` para transferir o controle entre um observador humano e o agente.
+- `desktop_input` injeta entradas via `xdotool` (instalado automaticamente quando ausente): combinações de teclas (`ctrl+l`, `alt+F4`, `Return`), digitação de texto (segura em base64), movimento/clique/duplo clique/rolagem do mouse, posição do cursor e geometria da tela. As especificações de teclas são validadas contra uma lista branca estrita para bloquear injeção de shell.
+- `desktop_screenshot` captura a tela como PNG via `scrot` (fallback com `import` do ImageMagick), retornada codificada em base64 com a geometria da tela; a variante REST `GET .../desktop/screenshot?format=png` transmite os bytes PNG brutos.
+- `desktop_link` gera um link de visualização no navegador com vida curta (`<dashboard>/desktop/{id}#token=...`, somente leitura por padrão, TTL de 60–86400 s) para que um humano possa assistir ou assumir o controle, e `action=revoke` encerra todas as sessões abertas.
+- Equivalentes REST: `POST .../desktop`, `POST .../desktop/input`, `GET .../desktop/screenshot`, `POST/DELETE .../desktop/link`.
 
 ## Início rápido (Docker)
 

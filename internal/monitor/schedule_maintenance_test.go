@@ -25,8 +25,8 @@ func maintTestOffset() int {
 func maintRecord(offset int, startHHMM, endHHMM string) store.MachineRecord {
 	return store.MachineRecord{
 		AccountID: "acct", MachineID: "m1",
-		ScheduleEnabled: true,
-		ScheduleWindows: fmt.Sprintf(`[{"start":"%s","end":"%s"}]`, startHHMM, endHHMM),
+		ScheduleEnabled:     true,
+		ScheduleWindows:     fmt.Sprintf(`[{"start":"%s","end":"%s"}]`, startHHMM, endHHMM),
 		ScheduleTZOffsetMin: offset,
 	}
 }

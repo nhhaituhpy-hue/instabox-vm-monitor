@@ -20,6 +20,7 @@ var (
 	ErrAccountNotFound    = errors.New("account not found")
 	ErrMachineNotFound    = errors.New("machine not found")
 	ErrAPIKeyNotFound     = errors.New("api key not found")
+	ErrJobNotFound        = errors.New("job not found")
 )
 
 type Store struct {
@@ -290,6 +291,26 @@ func (s *Store) migrate(ctx context.Context) error {
 		created_at INTEGER NOT NULL,
 		updated_at INTEGER NOT NULL
 	);
+
+	CREATE TABLE IF NOT EXISTS jobs (
+		id TEXT PRIMARY KEY,
+		account_id TEXT NOT NULL,
+		machine_id TEXT NOT NULL,
+		command TEXT NOT NULL,
+		cwd TEXT NOT NULL DEFAULT '',
+		status TEXT NOT NULL DEFAULT 'running',
+		pid INTEGER NOT NULL DEFAULT 0,
+		exit_code INTEGER NOT NULL DEFAULT -1,
+		timed_out INTEGER NOT NULL DEFAULT 0,
+		max_seconds INTEGER NOT NULL DEFAULT 0,
+		log_file TEXT NOT NULL DEFAULT '',
+		started_at INTEGER NOT NULL DEFAULT 0,
+		ended_at INTEGER NOT NULL DEFAULT 0,
+		updated_at INTEGER NOT NULL DEFAULT 0,
+		last_error TEXT NOT NULL DEFAULT '',
+		FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE
+	);
+	CREATE INDEX IF NOT EXISTS idx_jobs_machine ON jobs(account_id, machine_id, started_at);
 	`
 	if _, err := s.db.ExecContext(ctx, schema); err != nil {
 		return err
@@ -702,7 +723,6 @@ func (s *Store) UpdateAccountSyncMeta(ctx context.Context, id string, meta Accou
 		now, lastErr, now, id)
 	return err
 }
-
 
 // ---------- CI boxes ----------
 
@@ -1286,6 +1306,113 @@ func (s *Store) GetMachineMetrics(ctx context.Context, accountID, machineID stri
 
 func (s *Store) PruneMetricsBefore(ctx context.Context, cutoffUnix int64) (int64, error) {
 	res, err := s.db.ExecContext(ctx, `DELETE FROM machine_metrics WHERE ts < ?`, cutoffUnix)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+type JobRecord struct {
+	ID         string `json:"id"`
+	AccountID  string `json:"accountId"`
+	MachineID  string `json:"machineId"`
+	Command    string `json:"command"`
+	Cwd        string `json:"cwd,omitempty"`
+	Status     string `json:"status"`
+	PID        int64  `json:"pid,omitempty"`
+	ExitCode   int64  `json:"exitCode"`
+	TimedOut   bool   `json:"timedOut,omitempty"`
+	MaxSeconds int64  `json:"maxSeconds,omitempty"`
+	LogFile    string `json:"logFile,omitempty"`
+	StartedAt  int64  `json:"startedAt"`
+	EndedAt    int64  `json:"endedAt,omitempty"`
+	UpdatedAt  int64  `json:"updatedAt"`
+	LastError  string `json:"lastError,omitempty"`
+}
+
+func (s *Store) CreateJob(ctx context.Context, j *JobRecord) error {
+	now := time.Now().Unix()
+	if j.StartedAt == 0 {
+		j.StartedAt = now
+	}
+	j.UpdatedAt = now
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO jobs(id, account_id, machine_id, command, cwd, status, pid, exit_code, timed_out, max_seconds, log_file, started_at, ended_at, updated_at, last_error)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, j.ID, j.AccountID, j.MachineID, j.Command, j.Cwd, j.Status, j.PID, j.ExitCode, boolInt(j.TimedOut), j.MaxSeconds, j.LogFile, j.StartedAt, j.EndedAt, j.UpdatedAt, j.LastError)
+	return err
+}
+
+func (s *Store) GetJob(ctx context.Context, accountID, machineID, jobID string) (*JobRecord, error) {
+	row := s.db.QueryRowContext(ctx, `
+		SELECT id, account_id, machine_id, command, cwd, status, pid, exit_code, timed_out, max_seconds, log_file, started_at, ended_at, updated_at, last_error
+		FROM jobs WHERE id = ? AND account_id = ? AND machine_id = ?
+	`, jobID, accountID, machineID)
+	return scanJob(row)
+}
+
+func scanJob(row *sql.Row) (*JobRecord, error) {
+	var j JobRecord
+	var timedOut int
+	err := row.Scan(&j.ID, &j.AccountID, &j.MachineID, &j.Command, &j.Cwd, &j.Status, &j.PID, &j.ExitCode, &timedOut, &j.MaxSeconds, &j.LogFile, &j.StartedAt, &j.EndedAt, &j.UpdatedAt, &j.LastError)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrJobNotFound
+		}
+		return nil, err
+	}
+	j.TimedOut = timedOut != 0
+	return &j, nil
+}
+
+func (s *Store) ListJobs(ctx context.Context, accountID, machineID string, limit int) ([]JobRecord, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, account_id, machine_id, command, cwd, status, pid, exit_code, timed_out, max_seconds, log_file, started_at, ended_at, updated_at, last_error
+		FROM jobs WHERE account_id = ? AND machine_id = ?
+		ORDER BY started_at DESC LIMIT ?
+	`, accountID, machineID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]JobRecord, 0)
+	for rows.Next() {
+		var j JobRecord
+		var timedOut int
+		if err := rows.Scan(&j.ID, &j.AccountID, &j.MachineID, &j.Command, &j.Cwd, &j.Status, &j.PID, &j.ExitCode, &timedOut, &j.MaxSeconds, &j.LogFile, &j.StartedAt, &j.EndedAt, &j.UpdatedAt, &j.LastError); err != nil {
+			return nil, err
+		}
+		j.TimedOut = timedOut != 0
+		out = append(out, j)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) UpdateJobStatus(ctx context.Context, jobID, status string, exitCode int64, timedOut bool, lastError string) error {
+	now := time.Now().Unix()
+	var endedAt int64
+	if status != "running" {
+		endedAt = now
+	}
+	_, err := s.db.ExecContext(ctx, `
+		UPDATE jobs SET status = ?, exit_code = ?, timed_out = ?, last_error = ?, updated_at = ?, ended_at = CASE WHEN ? THEN ? ELSE ended_at END
+		WHERE id = ?
+	`, status, exitCode, boolInt(timedOut), lastError, now, boolInt(endedAt > 0), endedAt, jobID)
+	return err
+}
+
+func (s *Store) PruneJobs(ctx context.Context, accountID, machineID string, keep int) (int64, error) {
+	if keep <= 0 {
+		keep = 200
+	}
+	res, err := s.db.ExecContext(ctx, `
+		DELETE FROM jobs WHERE account_id = ? AND machine_id = ? AND id NOT IN (
+			SELECT id FROM jobs WHERE account_id = ? AND machine_id = ? ORDER BY started_at DESC LIMIT ?
+		)
+	`, accountID, machineID, accountID, machineID, keep)
 	if err != nil {
 		return 0, err
 	}

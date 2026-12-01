@@ -24,7 +24,7 @@ type Server struct {
 	tools  []toolDef
 }
 
-func NewHandler(st *store.Store, poller *monitor.Poller) http.Handler {
+func NewHandler(st *store.Store, poller *monitor.Poller) *Server {
 	s := &Server{
 		store:  st,
 		poller: poller,
@@ -130,7 +130,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				"name":    "instabox-vm-monitor",
 				"version": "1.0.0",
 			},
-			"instructions": "Full control plane for saved instabox.sh accounts and VMs. When deleting a machine via delete_machine, you MUST first ask the user for explicit confirmation with the machine name and ID before supplying the confirmationToken. | ON-DEMAND CI BOXES (disposable build/dev boxes): free-plan 'ci' machines can only exist as GitHub Actions runners, so they are driven through control_ci_box: action=start dispatches a job that holds a box (~70-90s to running), action=status returns state+machineId, action=stop cancels the job and the box is PERMANENTLY DELETED with all data on it (root and /data alike — verified). Dev-loop usage: start once, then iterate — push/build/test repeatedly with exec_command and the instabox CLI file transfer on the operator host — and only stop when the session ends, because each fresh boot costs ~70s while a reused box is instant. Boxes self-destruct at the ~7h40 job budget. | FILE TRANSFER: this MCP API has no scp. Moving files between the operator host and any box uses the upstream instabox CLI (export INSTABOX_API_KEY=ibk_... of the owning account first): 'instabox cp -r localdir <machineId>:/data/work/' pushes, 'instabox cp <machineId>:/path local' pulls, 'instabox ssh <machineId> --no-paste -- \"cmd\"' runs shell commands — all verified working on CI boxes. On the host, scripts/ci-run.sh in the monitor repo chains the whole loop: reuse-or-start box, push repo, run build/test over ssh, pull artifacts into ./ci-artifacts/, keep the box alive for the next iteration (STOP=1 to end it). Requires MONKEY (a monitor ibmon_ key) and IBK (the upstream ibk_ key).",
+			"instructions": "Full control plane for saved instabox.sh accounts and VMs. Use exec_start + job_status/job_log/job_kill for work longer than ~10 minutes (builds, test suites) instead of exec_command. Use desktop/desktop_input/desktop_screenshot to operate a VM's graphical screen (desktop action=install then start first; desktop_link mints a browser viewer URL). When deleting a machine via delete_machine, you MUST first ask the user for explicit confirmation with the machine name and ID before supplying the confirmationToken. | ON-DEMAND CI BOXES (disposable build/dev boxes): free-plan 'ci' machines can only exist as GitHub Actions runners, so they are driven through control_ci_box: action=start dispatches a job that holds a box (~70-90s to running), action=status returns state+machineId, action=stop cancels the job and the box is PERMANENTLY DELETED with all data on it (root and /data alike — verified). Dev-loop usage: start once, then iterate — push/build/test repeatedly with exec_command and the instabox CLI file transfer on the operator host — and only stop when the session ends, because each fresh boot costs ~70s while a reused box is instant. Boxes self-destruct at the ~7h40 job budget. | FILE TRANSFER: this MCP API has no scp. Moving files between the operator host and any box uses the upstream instabox CLI (export INSTABOX_API_KEY=ibk_... of the owning account first): 'instabox cp -r localdir <machineId>:/data/work/' pushes, 'instabox cp <machineId>:/path local' pulls, 'instabox ssh <machineId> --no-paste -- \"cmd\"' runs shell commands — all verified working on CI boxes. On the host, scripts/ci-run.sh in the monitor repo chains the whole loop: reuse-or-start box, push repo, run build/test over ssh, pull artifacts into ./ci-artifacts/, keep the box alive for the next iteration (STOP=1 to end it). Requires MONKEY (a monitor ibmon_ key) and IBK (the upstream ibk_ key).",
 		})
 		return
 
@@ -690,6 +690,228 @@ func (s *Server) dispatchTool(ctx context.Context, name string, rawArgs json.Raw
 		}
 		return res, false
 
+	case "exec_start":
+		var in struct {
+			AccountID  string            `json:"accountId"`
+			MachineID  string            `json:"machineId"`
+			Command    string            `json:"command"`
+			Cwd        string            `json:"cwd"`
+			Envs       map[string]string `json:"envs"`
+			MaxSeconds int64             `json:"maxSeconds"`
+		}
+		if err := json.Unmarshal(rawArgs, &in); err != nil {
+			return errPayload(err), true
+		}
+		accID, mRec, err := s.resolveAccountMachine(ctx, in.AccountID, in.MachineID)
+		if err != nil {
+			return errPayload(err), true
+		}
+		rec, err := s.StartJob(ctx, accID, mRec.MachineID, StartJobInput{
+			Command:    in.Command,
+			Cwd:        in.Cwd,
+			Envs:       in.Envs,
+			MaxSeconds: in.MaxSeconds,
+		})
+		if err != nil {
+			return errPayload(err), true
+		}
+		return map[string]any{"job": rec}, false
+
+	case "job_list":
+		var in struct {
+			AccountID string `json:"accountId"`
+			MachineID string `json:"machineId"`
+			Limit     int    `json:"limit"`
+			Refresh   bool   `json:"refresh"`
+		}
+		if err := json.Unmarshal(rawArgs, &in); err != nil {
+			return errPayload(err), true
+		}
+		accID, mRec, err := s.resolveAccountMachine(ctx, in.AccountID, in.MachineID)
+		if err != nil {
+			return errPayload(err), true
+		}
+		jobs, err := s.store.ListJobs(ctx, accID, mRec.MachineID, in.Limit)
+		if err != nil {
+			return errPayload(err), true
+		}
+		out := make([]map[string]any, 0, len(jobs))
+		for i := range jobs {
+			rec := jobs[i]
+			if in.Refresh {
+				out = append(out, s.JobEnriched(ctx, &rec))
+			} else {
+				out = append(out, map[string]any{"job": &rec})
+			}
+		}
+		return map[string]any{"jobs": out, "count": len(out)}, false
+
+	case "job_status":
+		var in struct {
+			AccountID string `json:"accountId"`
+			MachineID string `json:"machineId"`
+			JobID     string `json:"jobId"`
+		}
+		if err := json.Unmarshal(rawArgs, &in); err != nil {
+			return errPayload(err), true
+		}
+		accID, mRec, err := s.resolveAccountMachine(ctx, in.AccountID, in.MachineID)
+		if err != nil {
+			return errPayload(err), true
+		}
+		rec, err := s.store.GetJob(ctx, accID, mRec.MachineID, strings.TrimSpace(in.JobID))
+		if err != nil {
+			return errPayload(err), true
+		}
+		st, err := s.RefreshJob(ctx, rec)
+		if err != nil {
+			return errPayload(err), true
+		}
+		return st, false
+
+	case "job_log":
+		var in struct {
+			AccountID string `json:"accountId"`
+			MachineID string `json:"machineId"`
+			JobID     string `json:"jobId"`
+			MaxBytes  int64  `json:"maxBytes"`
+		}
+		if err := json.Unmarshal(rawArgs, &in); err != nil {
+			return errPayload(err), true
+		}
+		accID, mRec, err := s.resolveAccountMachine(ctx, in.AccountID, in.MachineID)
+		if err != nil {
+			return errPayload(err), true
+		}
+		rec, err := s.store.GetJob(ctx, accID, mRec.MachineID, strings.TrimSpace(in.JobID))
+		if err != nil {
+			return errPayload(err), true
+		}
+		logTail, err := s.JobLog(ctx, rec, in.MaxBytes)
+		if err != nil {
+			return errPayload(err), true
+		}
+		return map[string]any{"jobId": rec.ID, "status": rec.Status, "log": logTail}, false
+
+	case "job_kill":
+		var in struct {
+			AccountID string `json:"accountId"`
+			MachineID string `json:"machineId"`
+			JobID     string `json:"jobId"`
+			Force     bool   `json:"force"`
+		}
+		if err := json.Unmarshal(rawArgs, &in); err != nil {
+			return errPayload(err), true
+		}
+		accID, mRec, err := s.resolveAccountMachine(ctx, in.AccountID, in.MachineID)
+		if err != nil {
+			return errPayload(err), true
+		}
+		rec, err := s.store.GetJob(ctx, accID, mRec.MachineID, strings.TrimSpace(in.JobID))
+		if err != nil {
+			return errPayload(err), true
+		}
+		if err := s.KillJob(ctx, rec, in.Force); err != nil {
+			return errPayload(err), true
+		}
+		return map[string]any{"jobId": rec.ID, "killed": true}, false
+
+	case "desktop":
+		var in struct {
+			AccountID string `json:"accountId"`
+			MachineID string `json:"machineId"`
+			Action    string `json:"action"`
+			Width     int    `json:"width"`
+			Height    int    `json:"height"`
+		}
+		if err := json.Unmarshal(rawArgs, &in); err != nil {
+			return errPayload(err), true
+		}
+		accID, mRec, err := s.resolveAccountMachine(ctx, in.AccountID, in.MachineID)
+		if err != nil {
+			return errPayload(err), true
+		}
+		desk, err := s.DesktopControl(ctx, accID, mRec.MachineID, in.Action, in.Width, in.Height)
+		if err != nil {
+			return errPayload(err), true
+		}
+		return desk, false
+
+	case "desktop_input":
+		var in struct {
+			AccountID string `json:"accountId"`
+			MachineID string `json:"machineId"`
+			Action    string `json:"action"`
+			X         int    `json:"x"`
+			Y         int    `json:"y"`
+			Button    int    `json:"button"`
+			Scroll    int    `json:"scroll"`
+			Key       string `json:"key"`
+			Text      string `json:"text"`
+		}
+		if err := json.Unmarshal(rawArgs, &in); err != nil {
+			return errPayload(err), true
+		}
+		accID, mRec, err := s.resolveAccountMachine(ctx, in.AccountID, in.MachineID)
+		if err != nil {
+			return errPayload(err), true
+		}
+		res, err := s.DesktopInject(ctx, accID, mRec.MachineID, in.Action, in.X, in.Y, in.Button, in.Scroll, in.Key, in.Text)
+		if err != nil {
+			if res != nil {
+				m := errPayload(err)
+				m["partial"] = res
+				return m, true
+			}
+			return errPayload(err), true
+		}
+		return res, false
+
+	case "desktop_screenshot":
+		var in struct {
+			AccountID string `json:"accountId"`
+			MachineID string `json:"machineId"`
+		}
+		if err := json.Unmarshal(rawArgs, &in); err != nil {
+			return errPayload(err), true
+		}
+		accID, mRec, err := s.resolveAccountMachine(ctx, in.AccountID, in.MachineID)
+		if err != nil {
+			return errPayload(err), true
+		}
+		shot, err := s.DesktopScreenshotCapture(ctx, accID, mRec.MachineID)
+		if err != nil {
+			return errPayload(err), true
+		}
+		return shot, false
+
+	case "desktop_link":
+		var in struct {
+			AccountID  string `json:"accountId"`
+			MachineID  string `json:"machineId"`
+			Action     string `json:"action"`
+			TTLSeconds int    `json:"ttlSeconds"`
+			ViewOnly   bool   `json:"viewOnly"`
+		}
+		if err := json.Unmarshal(rawArgs, &in); err != nil {
+			return errPayload(err), true
+		}
+		accID, mRec, err := s.resolveAccountMachine(ctx, in.AccountID, in.MachineID)
+		if err != nil {
+			return errPayload(err), true
+		}
+		if strings.EqualFold(strings.TrimSpace(in.Action), "revoke") {
+			if err := s.poller.RevokeDesktopStreams(ctx, accID, mRec.MachineID); err != nil {
+				return errPayload(err), true
+			}
+			return map[string]any{"revoked": true}, false
+		}
+		link, err := s.DesktopViewerLink(ctx, accID, mRec.MachineID, in.TTLSeconds, in.ViewOnly)
+		if err != nil {
+			return errPayload(err), true
+		}
+		return link, false
+
 	case "read_files":
 		var in struct {
 			AccountID string `json:"accountId"`
@@ -1161,6 +1383,147 @@ func buildToolDefs() []toolDef {
 					"rootOnly":     map[string]any{"type": "boolean"},
 					"desiredState": map[string]any{"type": "string", "enum": []string{"running", "stopped"}},
 					"confirmName":  map[string]any{"type": "string"},
+				},
+			},
+		},
+		{
+			Name:        "exec_start",
+			Description: "Start a detached long-running background job inside a VM (survives beyond the 600s /exec limit). Output goes to a log file on the VM; track with job_status/job_log, stop with job_kill. Requires the machine to be running (start/wake it first via control_machine).",
+			Annotations: &toolAnnotations{DestructiveHint: boolPtr(false)},
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"machineId", "command"},
+				"properties": map[string]any{
+					"accountId":  map[string]any{"type": "string"},
+					"machineId":  map[string]any{"type": "string"},
+					"command":    map[string]any{"type": "string", "description": "Shell script body executed with bash (multiline allowed)"},
+					"cwd":        map[string]any{"type": "string", "description": "Working directory (default $HOME)"},
+					"envs":       map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}},
+					"maxSeconds": map[string]any{"type": "integer", "description": "Optional hard timeout enforced inside the VM (0 = unlimited)"},
+				},
+			},
+		},
+		{
+			Name:        "job_list",
+			Description: "List background jobs of a VM (newest first). Set refresh=true to probe live state of running jobs.",
+			Annotations: &toolAnnotations{ReadOnlyHint: boolPtr(true)},
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"machineId"},
+				"properties": map[string]any{
+					"accountId": map[string]any{"type": "string"},
+					"machineId": map[string]any{"type": "string"},
+					"limit":     map[string]any{"type": "integer", "description": "Max jobs (default 50, up to 200)"},
+					"refresh":   map[string]any{"type": "boolean"},
+				},
+			},
+		},
+		{
+			Name:        "job_status",
+			Description: "Probe the live state of one background job: running/exited/failed/killed/timed_out/lost, exit code, log size and a short log tail.",
+			Annotations: &toolAnnotations{ReadOnlyHint: boolPtr(true)},
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"machineId", "jobId"},
+				"properties": map[string]any{
+					"accountId": map[string]any{"type": "string"},
+					"machineId": map[string]any{"type": "string"},
+					"jobId":     map[string]any{"type": "string"},
+				},
+			},
+		},
+		{
+			Name:        "job_log",
+			Description: "Read the tail of a background job's log file (stdout+stderr combined).",
+			Annotations: &toolAnnotations{ReadOnlyHint: boolPtr(true)},
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"machineId", "jobId"},
+				"properties": map[string]any{
+					"accountId": map[string]any{"type": "string"},
+					"machineId": map[string]any{"type": "string"},
+					"jobId":     map[string]any{"type": "string"},
+					"maxBytes":  map[string]any{"type": "integer", "description": "Tail size cap (default 4000, max 1048576)"},
+				},
+			},
+		},
+		{
+			Name:        "job_kill",
+			Description: "Terminate a running background job's process group inside the VM (SIGTERM, or SIGKILL with force=true).",
+			Annotations: &toolAnnotations{DestructiveHint: boolPtr(true)},
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"machineId", "jobId"},
+				"properties": map[string]any{
+					"accountId": map[string]any{"type": "string"},
+					"machineId": map[string]any{"type": "string"},
+					"jobId":     map[string]any{"type": "string"},
+					"force":     map[string]any{"type": "boolean", "description": "SIGKILL immediately instead of SIGTERM-then-KILL"},
+				},
+			},
+		},
+		{
+			Name:        "desktop",
+			Description: "Manage a VM's graphical desktop (Xvfb + Xfce + Chromium + VNC): query status, install packages, start the desktop (choose screen size), or hand control between agent and human (takeover/handback). Machine must be running.",
+			Annotations: &toolAnnotations{DestructiveHint: boolPtr(false)},
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"machineId", "action"},
+				"properties": map[string]any{
+					"accountId": map[string]any{"type": "string"},
+					"machineId": map[string]any{"type": "string"},
+					"action":    map[string]any{"type": "string", "enum": []string{"status", "install", "start", "takeover", "handback"}, "description": "status reports state; install downloads packages once (~1.4 GiB root disk); start launches the desktop; takeover/handback move control between human viewer and agent"},
+					"width":     map[string]any{"type": "integer", "description": "Screen width for start, 800-2560 (default 1280)"},
+					"height":    map[string]any{"type": "integer", "description": "Screen height for start, 600-1600 (default 800)"},
+				},
+			},
+		},
+		{
+			Name:        "desktop_input",
+			Description: "Inject one GUI input action into the VM desktop via xdotool (auto-installed if missing): key presses (e.g. ctrl+l, Return), typing text, mouse move/click/doubleclick/scroll. Requires the desktop to be started first.",
+			Annotations: &toolAnnotations{DestructiveHint: boolPtr(false)},
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"machineId", "action"},
+				"properties": map[string]any{
+					"accountId": map[string]any{"type": "string"},
+					"machineId": map[string]any{"type": "string"},
+					"action":    map[string]any{"type": "string", "enum": []string{"key", "keydown", "keyup", "type", "move", "click", "doubleclick", "scroll", "mousepos", "geometry"}},
+					"x":         map[string]any{"type": "integer", "description": "Mouse X coordinate (for move/click/scroll)"},
+					"y":         map[string]any{"type": "integer", "description": "Mouse Y coordinate"},
+					"button":    map[string]any{"type": "integer", "description": "Mouse button for click: 1 left, 2 middle, 3 right"},
+					"scroll":    map[string]any{"type": "integer", "description": "Wheel clicks: positive = up, negative = down"},
+					"key":       map[string]any{"type": "string", "description": "X key spec, e.g. ctrl+l, alt+F4, Return, space"},
+					"text":      map[string]any{"type": "string", "description": "Text to type (max 4096 bytes)"},
+				},
+			},
+		},
+		{
+			Name:        "desktop_screenshot",
+			Description: "Capture the VM desktop screen as PNG (scrot/imagemagick auto-installed if missing) and return it base64-encoded with the display geometry. Requires the desktop to be started first.",
+			Annotations: &toolAnnotations{ReadOnlyHint: boolPtr(true)},
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"machineId"},
+				"properties": map[string]any{
+					"accountId": map[string]any{"type": "string"},
+					"machineId": map[string]any{"type": "string"},
+				},
+			},
+		},
+		{
+			Name:        "desktop_link",
+			Description: "Create a short-lived browser link to watch (or interactively use) the VM desktop in the instabox dashboard, or revoke all existing links. View-only links drop viewer input.",
+			Annotations: &toolAnnotations{DestructiveHint: boolPtr(false)},
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"machineId"},
+				"properties": map[string]any{
+					"accountId":  map[string]any{"type": "string"},
+					"machineId":  map[string]any{"type": "string"},
+					"action":     map[string]any{"type": "string", "enum": []string{"create", "revoke"}, "description": "create (default) mints a link; revoke ends all sessions"},
+					"ttlSeconds": map[string]any{"type": "integer", "description": "Link lifetime 60-86400 (default 3600)"},
+					"viewOnly":   map[string]any{"type": "boolean", "description": "Default true: the viewer cannot send input"},
 				},
 			},
 		},

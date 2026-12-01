@@ -20,8 +20,23 @@ Consola ligera en Go y Web moderna para supervisar, mantener activas 24/7 y orqu
 - **Antisuspensión por VM (`keepalive`)**: renovación automática del lease `ibmon-keepalive` (3600 s), reactivación tras pausa por inactividad, reinicio preventivo antes del límite de 8 h / `maxRunMinutes` y respeto por las paradas manuales.
 - **4 botones SVG con descripción al pasar el cursor**: Despertar, Pausar, Iniciar y Detener inmediatamente mediante la API oficial de `instabox.sh`.
 - **Reloj en vivo y gráficos estilo Beszel**: contador desde `runStartedAt`, uso mensual y gráficos interactivos de CPU, RAM, Disco (`/` y `/data`), Red y E/S de disco (sondeo cada 30 s, relleno de 24 h, retención 7 días).
-- **Claves API de servicio (`ibmon_*`) y MCP remoto (`/mcp`)**: crea y revoca tokens Bearer con hash SHA-256 en **Menú → Claves API y MCP** para que Hermes Agent o tus scripts controlen las VM (12 herramientas MCP + API REST de orquestación) sin exponer las claves `ibk_*`. La eliminación mediante API/MCP exige confirmación explícita con token de un solo uso (5 min).
+- **Claves API de servicio (`ibmon_*`) y MCP remoto (`/mcp`)**: crea y revoca tokens Bearer con hash SHA-256 en **Menú → Claves API y MCP** para que Hermes Agent o tus scripts controlen las VM (23 herramientas MCP + API REST de orquestación) sin exponer las claves `ibk_*`. La eliminación mediante API/MCP exige confirmación explícita con token de un solo uso (5 min).
 - **PWA y 11 idiomas**: tipografía Google Sans, tema Claro/Oscuro/Sistema, iconos y manifiesto web.
+
+### Trabajos de larga duración (trabajo del agente más allá del límite de 600 s de ejecución)
+
+- `exec_start` lanza un trabajo en segundo plano desacoplado dentro de la VM (`setsid` + `nohup`): la salida fluye hacia un archivo de registro en el disco de la VM, por lo que compilaciones, suites de pruebas o scripts de entrenamiento pueden ejecutarse durante horas — mucho más allá del límite bloqueante de 600 segundos de `exec_command`. Un tiempo máximo opcional `maxSeconds` se aplica dentro de la VM.
+- `job_list` / `job_status` / `job_log` rastrean cada trabajo: un sondeo en vivo reconcilia `running` → `exited` / `failed` / `timed_out` / `killed` / `lost` con el código de salida, el tamaño del registro y su cola (guardados en la base de datos del monitor, los 200 más recientes por máquina).
+- `job_kill` termina todo el grupo de procesos de un trabajo en ejecución (`SIGTERM` → gracia → `SIGKILL`, o `SIGKILL` inmediato con `force=true`).
+- Equivalentes REST: `POST/GET /api/machines/{accountId}/{machineId}/jobs`, `GET .../jobs/{jobId}`, `GET .../jobs/{jobId}/log`, `POST .../jobs/{jobId}/kill`.
+
+### Control del escritorio gráfico (computer-use del agente)
+
+- `desktop` gestiona el escritorio gráfico de la VM (Xvfb + Xfce + Chromium + VNC): `status` → `install` (instalación única de paquetes) → `start` (con pantalla configurable de 800–2560 × 600–1600) — además de `takeover` / `handback` para transferir el control entre un observador humano y el agente.
+- `desktop_input` inyecta entradas mediante `xdotool` (instalado automáticamente si falta): combinaciones de teclas (`ctrl+l`, `alt+F4`, `Return`), escritura de texto (segura en base64), movimiento/clic/doble clic/desplazamiento del ratón, posición del cursor y geometría de la pantalla. Las especificaciones de teclas se validan contra una lista blanca estricta para bloquear la inyección de shell.
+- `desktop_screenshot` captura la pantalla como PNG vía `scrot` (respaldo con `import` de ImageMagick), devuelta codificada en base64 con la geometría de la pantalla; la variante REST `GET .../desktop/screenshot?format=png` transmite los bytes PNG en bruto.
+- `desktop_link` genera un enlace de visualización en el navegador de corta duración (`<dashboard>/desktop/{id}#token=...`, solo lectura por defecto, TTL de 60–86400 s) para que un humano pueda observar o tomar el control, y `action=revoke` cierra todas las sesiones abiertas.
+- Equivalentes REST: `POST .../desktop`, `POST .../desktop/input`, `GET .../desktop/screenshot`, `POST/DELETE .../desktop/link`.
 
 ## Inicio rápido (Docker)
 

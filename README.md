@@ -98,6 +98,21 @@ Connecting agents learn this from the server's `initialize` instructions automat
 - **Dev-loop discipline**: start once per work session, iterate against the *same* box (repeat rounds measured at ~18s vs ~110s cold), stop only when done. Each box self-destructs at its ~7h40 job budget regardless.
 - **File transfer is not part of this API**: it uses the upstream `instabox` CLI on the operator host (`instabox cp`/`instabox ssh`, verified working on CI boxes). `scripts/ci-run.sh` chains the entire push → build/test → pull loop in one command.
 
+### Long-running jobs (agent work beyond the 600s exec cap)
+
+- `exec_start` launches a detached background job inside the VM (`setsid` + `nohup`): output streams into a log file on the VM disk, so builds, test suites, or training scripts can run for hours — far beyond the 600-second blocking limit of `exec_command`. An optional `maxSeconds` hard timeout is enforced inside the VM.
+- `job_list` / `job_status` / `job_log` track every job: live probe reconciles `running` → `exited` / `failed` / `timed_out` / `killed` / `lost` with exit code, log size, and log tail (kept in the monitor DB, newest 200 per machine).
+- `job_kill` terminates a running job's whole process group (`SIGTERM` → grace → `SIGKILL`, or immediate `SIGKILL` with `force=true`).
+- REST mirrors: `POST/GET /api/machines/{accountId}/{machineId}/jobs`, `GET .../jobs/{jobId}`, `GET .../jobs/{jobId}/log`, `POST .../jobs/{jobId}/kill`.
+
+### GUI desktop control (agent computer-use)
+
+- `desktop` manages the VM's graphical desktop (Xvfb + Xfce + Chromium + VNC): `status` → `install` (one-time package install) → `start` (with configurable 800–2560 × 600–1600 screen) — plus `takeover` / `handback` to move control between a human viewer and the agent.
+- `desktop_input` injects input through `xdotool` (auto-installed when missing): key chords (`ctrl+l`, `alt+F4`, `Return`), text typing (base64-safe), mouse move/click/double-click/scroll, cursor position, and display geometry. Key specs are validated against a strict whitelist to block shell injection.
+- `desktop_screenshot` captures the screen as PNG via `scrot` (fallback ImageMagick `import`), returned base64-encoded with display geometry; the REST variant `GET .../desktop/screenshot?format=png` streams raw PNG bytes.
+- `desktop_link` mints a short-lived browser viewer link (`<dashboard>/desktop/{id}#token=...`, view-only by default, TTL 60–86400s) so a human can watch or take over, and `action=revoke` ends all open sessions.
+- REST mirrors: `POST .../desktop`, `POST .../desktop/input`, `GET .../desktop/screenshot`, `POST/DELETE .../desktop/link`.
+
 ## Configuration
 
 | Variable | Default | Description |

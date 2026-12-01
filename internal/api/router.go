@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -38,7 +39,7 @@ type Server struct {
 	store      *store.Store
 	client     *instabox.Client
 	poller     *monitor.Poller
-	mcpHandler http.Handler
+	mcpHandler *mcp.Server
 	sessionTTL time.Duration
 	staticFS   fs.FS
 	indexTmpl  string
@@ -105,6 +106,16 @@ func NewRouter(st *store.Store, client *instabox.Client, poller *monitor.Poller,
 	mux.HandleFunc("GET /api/machines/{accountId}/{machineId}/telemetry", s.withAuth(false, s.handleMachineTelemetry))
 	mux.HandleFunc("POST /api/machines/{accountId}/{machineId}/actions/{action}", s.withAuth(true, s.handleMachineAction))
 	mux.HandleFunc("POST /api/machines/{accountId}/{machineId}/exec", s.withAuth(true, s.handleExecMachine))
+	mux.HandleFunc("POST /api/machines/{accountId}/{machineId}/jobs", s.withAuth(true, s.handleJobStart))
+	mux.HandleFunc("GET /api/machines/{accountId}/{machineId}/jobs", s.withAuth(false, s.handleJobList))
+	mux.HandleFunc("GET /api/machines/{accountId}/{machineId}/jobs/{jobId}", s.withAuth(false, s.handleJobStatus))
+	mux.HandleFunc("GET /api/machines/{accountId}/{machineId}/jobs/{jobId}/log", s.withAuth(false, s.handleJobLog))
+	mux.HandleFunc("POST /api/machines/{accountId}/{machineId}/jobs/{jobId}/kill", s.withAuth(true, s.handleJobKill))
+	mux.HandleFunc("POST /api/machines/{accountId}/{machineId}/desktop", s.withAuth(true, s.handleDesktopControl))
+	mux.HandleFunc("POST /api/machines/{accountId}/{machineId}/desktop/input", s.withAuth(true, s.handleDesktopInput))
+	mux.HandleFunc("GET /api/machines/{accountId}/{machineId}/desktop/screenshot", s.withAuth(false, s.handleDesktopScreenshot))
+	mux.HandleFunc("POST /api/machines/{accountId}/{machineId}/desktop/link", s.withAuth(true, s.handleDesktopLink))
+	mux.HandleFunc("DELETE /api/machines/{accountId}/{machineId}/desktop/link", s.withAuth(true, s.handleDesktopLinkRevoke))
 	mux.HandleFunc("GET /api/machines/{accountId}/{machineId}/files", s.withAuth(false, s.handleReadFiles))
 	mux.HandleFunc("PUT /api/machines/{accountId}/{machineId}/files", s.withAuth(true, s.handleWriteFile))
 	mux.HandleFunc("GET /api/machines/{accountId}/{machineId}/ports", s.withAuth(false, s.handleListPorts))
@@ -709,7 +720,6 @@ func isValidMachineName(name string) bool {
 	return true
 }
 
-
 // ---------- CI box handlers ----------
 
 func (s *Server) handleListCIBoxes(w http.ResponseWriter, r *http.Request) {
@@ -1232,6 +1242,212 @@ func (s *Server) handleExecMachine(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleJobStart(w http.ResponseWriter, r *http.Request) {
+	accountID := r.PathValue("accountId")
+	machineID := r.PathValue("machineId")
+	var req struct {
+		Command    string            `json:"command"`
+		Cwd        string            `json:"cwd"`
+		Envs       map[string]string `json:"envs"`
+		MaxSeconds int64             `json:"maxSeconds"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	rec, err := s.mcpHandler.StartJob(r.Context(), accountID, machineID, mcp.StartJobInput{
+		Command:    req.Command,
+		Cwd:        req.Cwd,
+		Envs:       req.Envs,
+		MaxSeconds: req.MaxSeconds,
+	})
+	if err != nil {
+		s.writePollerOrUpstreamError(w, "start job", accountID, machineID, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"job": rec})
+}
+
+func (s *Server) handleJobList(w http.ResponseWriter, r *http.Request) {
+	accountID := r.PathValue("accountId")
+	machineID := r.PathValue("machineId")
+	limit := 50
+	if v := r.URL.Query().Get("limit"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			limit = n
+		}
+	}
+	jobs, err := s.store.ListJobs(r.Context(), accountID, machineID, limit)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "list_failed", "failed to list jobs")
+		return
+	}
+	refresh := r.URL.Query().Get("refresh") == "true" || r.URL.Query().Get("refresh") == "1"
+	out := make([]any, 0, len(jobs))
+	for i := range jobs {
+		rec := jobs[i]
+		if refresh {
+			out = append(out, s.mcpHandler.JobEnriched(r.Context(), &rec))
+		} else {
+			out = append(out, rec)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"jobs": out, "count": len(out)})
+}
+
+func (s *Server) loadJob(w http.ResponseWriter, r *http.Request) *store.JobRecord {
+	accountID := r.PathValue("accountId")
+	machineID := r.PathValue("machineId")
+	jobID := r.PathValue("jobId")
+	rec, err := s.store.GetJob(r.Context(), accountID, machineID, jobID)
+	if err != nil {
+		if errors.Is(err, store.ErrJobNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "job not found")
+		} else {
+			writeError(w, http.StatusInternalServerError, "lookup_failed", "failed to load job")
+		}
+		return nil
+	}
+	return rec
+}
+
+func (s *Server) handleJobStatus(w http.ResponseWriter, r *http.Request) {
+	rec := s.loadJob(w, r)
+	if rec == nil {
+		return
+	}
+	st, err := s.mcpHandler.RefreshJob(r.Context(), rec)
+	if err != nil {
+		s.writePollerOrUpstreamError(w, "job status", rec.AccountID, rec.MachineID, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) handleJobLog(w http.ResponseWriter, r *http.Request) {
+	rec := s.loadJob(w, r)
+	if rec == nil {
+		return
+	}
+	var maxBytes int64
+	if v := r.URL.Query().Get("maxBytes"); v != "" {
+		if n, err := strconv.ParseInt(v, 10, 64); err == nil {
+			maxBytes = n
+		}
+	}
+	logTail, err := s.mcpHandler.JobLog(r.Context(), rec, maxBytes)
+	if err != nil {
+		s.writePollerOrUpstreamError(w, "job log", rec.AccountID, rec.MachineID, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"jobId": rec.ID, "status": rec.Status, "log": logTail})
+}
+
+func (s *Server) handleJobKill(w http.ResponseWriter, r *http.Request) {
+	rec := s.loadJob(w, r)
+	if rec == nil {
+		return
+	}
+	force := r.URL.Query().Get("force") == "true" || r.URL.Query().Get("force") == "1"
+	if err := s.mcpHandler.KillJob(r.Context(), rec, force); err != nil {
+		writeError(w, http.StatusBadRequest, "kill_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"jobId": rec.ID, "killed": true})
+}
+
+func (s *Server) handleDesktopControl(w http.ResponseWriter, r *http.Request) {
+	accountID := r.PathValue("accountId")
+	machineID := r.PathValue("machineId")
+	var req struct {
+		Action string `json:"action"`
+		Width  int    `json:"width"`
+		Height int    `json:"height"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	desk, err := s.mcpHandler.DesktopControl(r.Context(), accountID, machineID, req.Action, req.Width, req.Height)
+	if err != nil {
+		s.writePollerOrUpstreamError(w, "desktop control", accountID, machineID, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, desk)
+}
+
+func (s *Server) handleDesktopInput(w http.ResponseWriter, r *http.Request) {
+	accountID := r.PathValue("accountId")
+	machineID := r.PathValue("machineId")
+	var req struct {
+		Action string `json:"action"`
+		X      int    `json:"x"`
+		Y      int    `json:"y"`
+		Button int    `json:"button"`
+		Scroll int    `json:"scroll"`
+		Key    string `json:"key"`
+		Text   string `json:"text"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	res, err := s.mcpHandler.DesktopInject(r.Context(), accountID, machineID, req.Action, req.X, req.Y, req.Button, req.Scroll, req.Key, req.Text)
+	if err != nil {
+		s.writePollerOrUpstreamError(w, "desktop input", accountID, machineID, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleDesktopScreenshot(w http.ResponseWriter, r *http.Request) {
+	accountID := r.PathValue("accountId")
+	machineID := r.PathValue("machineId")
+	shot, err := s.mcpHandler.DesktopScreenshotCapture(r.Context(), accountID, machineID)
+	if err != nil {
+		s.writePollerOrUpstreamError(w, "desktop screenshot", accountID, machineID, err)
+		return
+	}
+	if r.URL.Query().Get("format") == "png" {
+		raw, decErr := base64.StdEncoding.DecodeString(shot.PNGBase64)
+		if decErr != nil {
+			writeError(w, http.StatusInternalServerError, "decode_failed", "failed to decode screenshot")
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Type", "image/png")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(raw)
+		return
+	}
+	writeJSON(w, http.StatusOK, shot)
+}
+
+func (s *Server) handleDesktopLink(w http.ResponseWriter, r *http.Request) {
+	accountID := r.PathValue("accountId")
+	machineID := r.PathValue("machineId")
+	var req struct {
+		TTLSeconds int  `json:"ttlSeconds"`
+		ViewOnly   bool `json:"viewOnly"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	link, err := s.mcpHandler.DesktopViewerLink(r.Context(), accountID, machineID, req.TTLSeconds, req.ViewOnly)
+	if err != nil {
+		s.writePollerOrUpstreamError(w, "desktop link", accountID, machineID, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, link)
+}
+
+func (s *Server) handleDesktopLinkRevoke(w http.ResponseWriter, r *http.Request) {
+	accountID := r.PathValue("accountId")
+	machineID := r.PathValue("machineId")
+	if err := s.poller.RevokeDesktopStreams(r.Context(), accountID, machineID); err != nil {
+		s.writePollerOrUpstreamError(w, "desktop link revoke", accountID, machineID, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"revoked": true})
 }
 
 func (s *Server) handleReadFiles(w http.ResponseWriter, r *http.Request) {

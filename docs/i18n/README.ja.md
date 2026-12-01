@@ -23,6 +23,21 @@
 - **サービス API キー (`ibmon_*`) ＆リモート MCP (`/mcp`)**：**メニュー → APIキー & MCP** から SHA-256 ハッシュ化 Bearer トークンを発行・無効化し、Hermes Agent やスクリプトから保存済み VM を操作可能（元の `ibk_*` キーは非公開）。API/MCP 経由の VM 削除は 5 分間有効の単発確認トークンによる 2 段階確認を必須化。
 - **Modern Web & PWA**：Google Sans フォント、ライト/ダーク/システム切替、SVG/PNG アイコン、マニフェスト、11言語 UI 対応。
 
+### 長時間実行ジョブ（`exec_command` の 600 秒上限を超えるエージェント処理）
+
+- `exec_start` は VM 内で切り離されたバックグラウンドジョブを起動します（`setsid` + `nohup`）。出力は VM ディスク上のログファイルにストリーミングされるため、ビルド・テストスイート・学習スクリプトを `exec_command` の 600 秒ブロッキング制限をはるかに超えて数時間実行できます。オプションの `maxSeconds` ハードタイムアウトは VM 内で強制されます。
+- `job_list` / `job_status` / `job_log` で全ジョブを追跡：ライブプローブが `running` を `exited` / `failed` / `timed_out` / `killed` / `lost` へと照合し、終了コード・ログサイズ・ログ末尾を返します（モニター DB に保存、マシンごとに最新 200 件）。
+- `job_kill` は実行中ジョブのプロセスグループ全体を終了します（`SIGTERM` → 猶予 → `SIGKILL`、または `force=true` で即時 `SIGKILL`）。
+- REST ミラー：`POST/GET /api/machines/{accountId}/{machineId}/jobs`、`GET .../jobs/{jobId}`、`GET .../jobs/{jobId}/log`、`POST .../jobs/{jobId}/kill`。
+
+### GUI デスクトップ制御（エージェントの computer-use）
+
+- `desktop` は VM のグラフィカルデスクトップ（Xvfb + Xfce + Chromium + VNC）を管理します：`status` → `install`（初回のみのパッケージインストール）→ `start`（800–2560 × 600–1600 の画面サイズを設定可能）。さらに `takeover` / `handback` で人間のビューアとエージェント間の操作権を切り替えられます。
+- `desktop_input` は `xdotool`（未導入時は自動インストール）経由で入力を注入します：キーコンビネーション（`ctrl+l`、`alt+F4`、`Return`）、テキスト入力（base64 セーフ）、マウス移動/クリック/ダブルクリック/スクロール、カーソル位置、画面ジオメトリ。キー指定は厳格なホワイトリストで検証され、シェルインジェクションをブロックします。
+- `desktop_screenshot` は `scrot` で画面を PNG としてキャプチャし（フォールバックは ImageMagick `import`）、画面ジオメトリ付きで base64 エンコードして返します。REST 版 `GET .../desktop/screenshot?format=png` は生の PNG バイトをストリーミングします。
+- `desktop_link` は短命のブラウザビューアリンク（`<dashboard>/desktop/{id}#token=...`、デフォルトは閲覧専用、TTL 60–86400 秒）を発行し、人間が視聴・操作を引き継げます。`action=revoke` で開いている全セッションを終了します。
+- REST ミラー：`POST .../desktop`、`POST .../desktop/input`、`GET .../desktop/screenshot`、`POST/DELETE .../desktop/link`。
+
 ## クイックスタート (Docker)
 
 ```bash

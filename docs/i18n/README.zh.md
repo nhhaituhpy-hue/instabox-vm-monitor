@@ -20,7 +20,7 @@
 - **单机防休眠与自动循环重启（Keep-awake）**：可为每台虚拟机单独开启保活，自动续期 `ibmon-keepalive` 租约（3600 秒）、在冷却结束后唤醒空闲暂停的虚拟机，并在触及 8 小时 / `maxRunMinutes` 上限前自动重启，同时尊重手动停止操作。
 - **4 个纯 SVG 图标操作按钮**：悬停/聚焦显示提示，支持唤醒（`wake`/`resume`）、暂停（`suspend`）、启动（`start`）与一键立即停止（`stop`）。
 - **实时运行时钟与类 Beszel 资源图表**：基于 `runStartedAt` 的逐秒计时器、本月累计时长，以及 CPU、内存、磁盘（`/` 与 `/data`）、网络和磁盘 I/O 交互式图表（30 秒轮询、24 小时回溯、默认保留 7 天）。
-- **服务 API 密钥（`ibmon_*`）与远程 MCP（`/mcp`）**：在**菜单 → API 密钥与 MCP** 中生成与吊销经过 SHA-256 哈希的 Bearer 令牌（仅创建时显示一次），使 Hermes Agent 或脚本可通过 12 个 MCP 工具与 REST 编排接口全权管理所有已保存虚拟机，且绝不暴露上游 `ibk_*` 密钥；通过 API 密钥或 MCP 删除虚拟机时强制要求一次性的 5 分钟作用域确认令牌二次确认。
+- **服务 API 密钥（`ibmon_*`）与远程 MCP（`/mcp`）**：在**菜单 → API 密钥与 MCP** 中生成与吊销经过 SHA-256 哈希的 Bearer 令牌（仅创建时显示一次），使 Hermes Agent 或脚本可通过 23 个 MCP 工具与 REST 编排接口全权管理所有已保存虚拟机，且绝不暴露上游 `ibk_*` 密钥；通过 API 密钥或 MCP 删除虚拟机时强制要求一次性的 5 分钟作用域确认令牌二次确认。
 - **Modern Web & PWA**：采用 Google Sans 字体、深色/浅色/系统主题切换、SVG/PNG 图标与 `manifest.webmanifest`，内置 11 种界面语言。
 
 ## 连接 Hermes Agent（远程 MCP）
@@ -38,6 +38,21 @@ mcp_servers:
     connect_timeout: 60
     enabled: true
 ```
+
+### 长时间运行的任务（突破 `exec_command` 600 秒上限的代理作业）
+
+- `exec_start` 在虚拟机内启动分离的后台任务（`setsid` + `nohup`）：输出流式写入虚拟机磁盘上的日志文件，构建、测试套件或训练脚本可以运行数小时——远超 `exec_command` 600 秒的阻塞上限。可选的 `maxSeconds` 硬超时会在虚拟机内部强制执行。
+- `job_list` / `job_status` / `job_log` 追踪每个任务：实时探针会将状态从 `running` 校正为 `exited` / `failed` / `timed_out` / `killed` / `lost`，并附带退出码、日志大小与日志尾部（保存在监控数据库中，每台机器保留最新 200 条）。
+- `job_kill` 终止运行中任务的整个进程组（`SIGTERM` → 宽限期 → `SIGKILL`，或以 `force=true` 立即 `SIGKILL`）。
+- REST 镜像接口：`POST/GET /api/machines/{accountId}/{machineId}/jobs`、`GET .../jobs/{jobId}`、`GET .../jobs/{jobId}/log`、`POST .../jobs/{jobId}/kill`。
+
+### GUI 桌面控制（代理 computer-use）
+
+- `desktop` 管理虚拟机的图形桌面（Xvfb + Xfce + Chromium + VNC）：`status` → `install`（一次性安装软件包）→ `start`（屏幕尺寸可在 800–2560 × 600–1600 之间配置）——另有 `takeover` / `handback` 用于在人类查看者与代理之间切换控制权。
+- `desktop_input` 通过 `xdotool`（缺失时自动安装）注入输入：组合键（`ctrl+l`、`alt+F4`、`Return`）、文本输入（base64 安全）、鼠标移动/单击/双击/滚动、光标位置与显示几何信息。按键规格会按严格白名单校验，以阻止 shell 注入。
+- `desktop_screenshot` 通过 `scrot` 将屏幕截取为 PNG（回退方案为 ImageMagick `import`），以 base64 编码返回并附带显示几何信息；REST 变体 `GET .../desktop/screenshot?format=png` 直接流式返回原始 PNG 字节。
+- `desktop_link` 生成短时效的浏览器查看链接（`<dashboard>/desktop/{id}#token=...`，默认仅查看，TTL 60–86400 秒），便于人类观看或接管操作，`action=revoke` 可结束所有已打开的会话。
+- REST 镜像接口：`POST .../desktop`、`POST .../desktop/input`、`GET .../desktop/screenshot`、`POST/DELETE .../desktop/link`。
 
 ## Docker 快速启动
 

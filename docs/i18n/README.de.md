@@ -20,8 +20,23 @@ Leichtgewichtiges Go-Dashboard für Multi-Account-**instabox.sh**-VMs mit 24/7-K
 - **Pro-VM-Keep-Awake & Auto-Zyklus (`keepalive`)**: Erneuert automatisch `ibmon-keepalive`-Leases (3600 s), weckt Idle-VMs nach Cooldown, führt präventive Neustarts vor dem 8h-/`maxRunMinutes`-Limit durch und respektiert manuelle Stopps.
 - **4 SVG-Aktionsbuttons mit Hover-Tooltip**: Aufwecken, Pausieren, Starten und sofortiges Stoppen über die offizielle `instabox.sh`-API.
 - **Echtzeit-Laufzeituhr & Beszel-ähnliche Diagramme**: Live-Timer ab `runStartedAt`, Monatsverbrauch sowie CPU-, RAM-, Festplatten- (`/` & `/data`), Netzwerk- und Disk-I/O-Graphen (30s-Intervall, 24h-Backfill, 7 Tage Aufbewahrung).
-- **Service-API-Keys (`ibmon_*`) & Remote-MCP (`/mcp`)**: Erstellen und widerrufen Sie SHA-256-gehashte Bearer-Tokens unter **Menü → API-Keys & MCP**, damit Hermes Agent oder Skripte alle VMs über 12 MCP-Tools und REST-Orchestrierung steuern können, ohne `ibk_*`-Schlüssel preiszugeben. Das Löschen von VMs per API/MCP erfordert zwingend ein 5 Minuten gültiges Einmal-Bestätigungstoken.
+- **Service-API-Keys (`ibmon_*`) & Remote-MCP (`/mcp`)**: Erstellen und widerrufen Sie SHA-256-gehashte Bearer-Tokens unter **Menü → API-Keys & MCP**, damit Hermes Agent oder Skripte alle VMs über 23 MCP-Tools und REST-Orchestrierung steuern können, ohne `ibk_*`-Schlüssel preiszugeben. Das Löschen von VMs per API/MCP erfordert zwingend ein 5 Minuten gültiges Einmal-Bestätigungstoken.
 - **PWA & 11 Sprachen**: Google-Sans-Typografie, Hell/Dunkel/System-Design, Logo/Icons/Manifest.
+
+### Lang laufende Jobs (Agent-Arbeit jenseits des 600-s-Exec-Limits)
+
+- `exec_start` startet einen abgetrennten Hintergrundjob in der VM (`setsid` + `nohup`): Die Ausgabe fließt in eine Logdatei auf der VM-Festplatte, sodass Builds, Testsuiten oder Trainingsskripte stundenlang laufen können — weit über das 600-sekündige Blockierungslimit von `exec_command` hinaus. Ein optionales hartes Timeout `maxSeconds` wird innerhalb der VM erzwungen.
+- `job_list` / `job_status` / `job_log` verfolgen jeden Job: Die Live-Prüfung gleicht `running` → `exited` / `failed` / `timed_out` / `killed` / `lost` mit Exit-Code, Loggröße und Log-Ende ab (in der Monitor-Datenbank gespeichert, die neuesten 200 pro Maschine).
+- `job_kill` beendet die gesamte Prozessgruppe eines laufenden Jobs (`SIGTERM` → Gnadenfrist → `SIGKILL`, oder sofortiges `SIGKILL` mit `force=true`).
+- REST-Gegenstücke: `POST/GET /api/machines/{accountId}/{machineId}/jobs`, `GET .../jobs/{jobId}`, `GET .../jobs/{jobId}/log`, `POST .../jobs/{jobId}/kill`.
+
+### GUI-Desktop-Steuerung (Agent-Computer-Use)
+
+- `desktop` verwaltet den grafischen Desktop der VM (Xvfb + Xfce + Chromium + VNC): `status` → `install` (einmalige Paketinstallation) → `start` (mit konfigurierbarem Bildschirm 800–2560 × 600–1600) — plus `takeover` / `handback`, um die Kontrolle zwischen einem menschlichen Betrachter und dem Agenten zu wechseln.
+- `desktop_input` injiziert Eingaben über `xdotool` (bei Bedarf automatisch installiert): Tastenkombinationen (`ctrl+l`, `alt+F4`, `Return`), Texteingabe (base64-sicher), Mausbewegung/Klick/Doppelklick/Scrollen, Cursorposition und Anzeigegeometrie. Tastenspezifikationen werden gegen eine strikte Whitelist validiert, um Shell-Injection zu blockieren.
+- `desktop_screenshot` erfasst den Bildschirm als PNG via `scrot` (Fallback ImageMagick `import`), base64-kodiert zurückgegeben mit Anzeigegeometrie; die REST-Variante `GET .../desktop/screenshot?format=png` streamt rohe PNG-Bytes.
+- `desktop_link` erstellt einen kurzlebigen Browser-Viewer-Link (`<dashboard>/desktop/{id}#token=...`, standardmäßig nur Ansicht, TTL 60–86400 s), damit ein Mensch zuschauen oder übernehmen kann, und `action=revoke` beendet alle offenen Sitzungen.
+- REST-Gegenstücke: `POST .../desktop`, `POST .../desktop/input`, `GET .../desktop/screenshot`, `POST/DELETE .../desktop/link`.
 
 ## Schnellstart (Docker)
 

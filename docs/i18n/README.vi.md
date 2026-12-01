@@ -39,7 +39,22 @@ mcp_servers:
     enabled: true
 ```
 
-3. Chạy `/reload-mcp` (hoặc `hermes mcp test instabox`) để kích hoạt 12 tool MCP (`list_fleet`, `get_account_options`, `create_machine`, `control_machine`, `delete_machine`, `exec_command`, `read_files`, `write_file`, `manage_ports`, `inspect_machine`, `manage_snapshots`, `get_operation`).
+3. Chạy `/reload-mcp` (hoặc `hermes mcp test instabox`) để kích hoạt các tool MCP (`list_fleet`, `get_account_options`, `create_machine`, `control_machine`, `delete_machine`, `exec_command`, `read_files`, `write_file`, `manage_ports`, `inspect_machine`, `manage_snapshots`, `get_operation`).
+
+### Job chạy dài (vượt trần 600s của exec)
+
+- `exec_start` khởi chạy job nền tách rời trong VM (`setsid` + `nohup`): output ghi vào file log trên đĩa VM, nên build, test suite hay script huấn luyện có thể chạy hàng giờ — vượt xa giới hạn blocking 600 giây của `exec_command`. `maxSeconds` tùy chọn áp timeout cứng ngay trong VM.
+- `job_list` / `job_status` / `job_log` theo dõi mọi job: probe trực tiếp đồng bộ trạng thái `running` → `exited` / `failed` / `timed_out` / `killed` / `lost` kèm exit code, kích thước log và tail log (lưu trong DB monitor, giữ 200 job mới nhất mỗi máy).
+- `job_kill` kết thúc toàn bộ process group của job đang chạy (`SIGTERM` → chờ → `SIGKILL`, hoặc `SIGKILL` ngay với `force=true`).
+- REST tương đương: `POST/GET /api/machines/{accountId}/{machineId}/jobs`, `GET .../jobs/{jobId}`, `GET .../jobs/{jobId}/log`, `POST .../jobs/{jobId}/kill`.
+
+### Điều khiển desktop GUI (computer-use cho agent)
+
+- `desktop` quản lý desktop đồ họa của VM (Xvfb + Xfce + Chromium + VNC): `status` → `install` (cài package một lần) → `start` (màn hình 800–2560 × 600–1600 tùy chọn) — cùng `takeover` / `handback` để chuyển quyền điều khiển giữa người xem và agent.
+- `desktop_input` bơm input qua `xdotool` (tự cài nếu thiếu): tổ hợp phím (`ctrl+l`, `alt+F4`, `Return`), gõ text (an toàn qua base64), di chuyển/click/double-click/scroll chuột, vị trí con trỏ và kích thước màn hình. Key spec được validate bằng whitelist nghiêm ngặt để chặn shell injection.
+- `desktop_screenshot` chụp màn hình PNG qua `scrot` (fallback ImageMagick `import`), trả về base64 kèm kích thước hiển thị; endpoint REST `GET .../desktop/screenshot?format=png` trả trực tiếp bytes PNG.
+- `desktop_link` tạo link xem trình duyệt ngắn hạn (`<dashboard>/desktop/{id}#token=...`, mặc định chỉ xem, TTL 60–86400s) để người dùng theo dõi hoặc tiếp quản, và `action=revoke` đóng mọi session đang mở.
+- REST tương đương: `POST .../desktop`, `POST .../desktop/input`, `GET .../desktop/screenshot`, `POST/DELETE .../desktop/link`.
 
 ## Khởi chạy nhanh với Docker
 

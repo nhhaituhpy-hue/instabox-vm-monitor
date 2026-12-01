@@ -122,22 +122,22 @@ type TemplateList struct {
 // GitHubJob is one entry of GET /v1/orgs/{id}/github/jobs — a GitHub Actions
 // job the org's CI boxes ran or are waiting to run.
 type GitHubJob struct {
-	ID             int64  `json:"id"`
-	State          string `json:"state"` // waiting, starting, started, completed, refused, failed
-	Reason         string `json:"reason,omitempty"`
-	Conclusion     string `json:"conclusion,omitempty"`
-	Actor          string `json:"actor,omitempty"`
-	Branch         string `json:"branch,omitempty"`
-	Commit         string `json:"commit,omitempty"`
+	ID             int64    `json:"id"`
+	State          string   `json:"state"` // waiting, starting, started, completed, refused, failed
+	Reason         string   `json:"reason,omitempty"`
+	Conclusion     string   `json:"conclusion,omitempty"`
+	Actor          string   `json:"actor,omitempty"`
+	Branch         string   `json:"branch,omitempty"`
+	Commit         string   `json:"commit,omitempty"`
 	Labels         []string `json:"labels,omitempty"`
-	MachineID      string `json:"machineId,omitempty"`
-	RanOn          string `json:"ranOn,omitempty"`
-	CreatedAt      string `json:"createdAt,omitempty"`
-	ReadyAt        string `json:"readyAt,omitempty"`
-	CompletedAt    string `json:"completedAt,omitempty"`
-	RepositoryName string `json:"repositoryName,omitempty"`
-	WorkflowName   string `json:"workflowName,omitempty"`
-	JobName        string `json:"job,omitempty"`
+	MachineID      string   `json:"machineId,omitempty"`
+	RanOn          string   `json:"ranOn,omitempty"`
+	CreatedAt      string   `json:"createdAt,omitempty"`
+	ReadyAt        string   `json:"readyAt,omitempty"`
+	CompletedAt    string   `json:"completedAt,omitempty"`
+	RepositoryName string   `json:"repositoryName,omitempty"`
+	WorkflowName   string   `json:"workflowName,omitempty"`
+	JobName        string   `json:"job,omitempty"`
 }
 
 type CreateMachineInput struct {
@@ -850,6 +850,104 @@ type TerminalOptions struct {
 	Session string
 	Wake    string
 	Restart string
+}
+
+type DesktopInput struct {
+	Action string `json:"action,omitempty"`
+	Width  int    `json:"width,omitempty"`
+	Height int    `json:"height,omitempty"`
+}
+
+type DesktopAction struct {
+	Tool      string `json:"tool,omitempty"`
+	Summary   string `json:"summary,omitempty"`
+	Timestamp string `json:"at,omitempty"`
+}
+
+type Desktop struct {
+	Actions       []DesktopAction `json:"actions,omitempty"`
+	AgentPausable bool            `json:"agentPausable,omitempty"`
+	ControlError  string          `json:"controlError,omitempty"`
+	Controller    string          `json:"controller,omitempty"`
+	Failed        bool            `json:"failed,omitempty"`
+	Hint          string          `json:"hint,omitempty"`
+	Installed     bool            `json:"installed,omitempty"`
+	Installing    bool            `json:"installing,omitempty"`
+	Kind          string          `json:"kind,omitempty"`
+	Log           string          `json:"log,omitempty"`
+	OS            string          `json:"os,omitempty"`
+	Running       bool            `json:"running,omitempty"`
+	Width         int             `json:"width,omitempty"`
+	Height        int             `json:"height,omitempty"`
+	Yours         bool            `json:"yours,omitempty"`
+}
+
+type DesktopStreamInput struct {
+	TTLSeconds int  `json:"ttlSeconds,omitempty"`
+	ViewOnly   bool `json:"viewOnly"`
+}
+
+type DesktopStream struct {
+	URL       string `json:"url"`
+	ExpiresAt string `json:"expiresAt"`
+}
+
+func (c *Client) MachineDesktop(ctx context.Context, apiKey, machineID string, in DesktopInput) (*Desktop, error) {
+	if in.Action == "" {
+		in.Action = "status"
+	}
+	var out Desktop
+	_, err := c.doWithHTTP(ctx, c.longHTTP, http.MethodPost, "/v1/machines/"+url.PathEscape(machineID)+"/desktop", apiKey, in, false, nil, &out)
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) CreateDesktopStream(ctx context.Context, apiKey, machineID string, in DesktopStreamInput) (*DesktopStream, error) {
+	var out DesktopStream
+	_, err := c.doJSON(ctx, http.MethodPost, "/v1/machines/"+url.PathEscape(machineID)+"/desktop/stream", apiKey, in, false, &out)
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) RevokeDesktopStreams(ctx context.Context, apiKey, machineID string) error {
+	_, err := c.doJSON(ctx, http.MethodDelete, "/v1/machines/"+url.PathEscape(machineID)+"/desktop/stream", apiKey, nil, false, nil)
+	return err
+}
+
+// ReadMachineFileContent downloads raw bytes of a file inside the machine.
+// When length > 0 only the first length bytes starting at offset are fetched
+// via an HTTP Range request.
+func (c *Client) ReadMachineFileContent(ctx context.Context, apiKey, machineID, filePath string, offset, length int64) ([]byte, error) {
+	p := "/v1/machines/" + url.PathEscape(machineID) + "/files/content?path=" + url.QueryEscape(filePath)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+p, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("X-API-Key", apiKey)
+	req.Header.Set("User-Agent", "instabox-vm-monitor/1.0")
+	if length > 0 {
+		if offset < 0 {
+			offset = 0
+		}
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", offset, offset+length-1))
+	}
+	resp, err := c.longHTTP.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	rawBody, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, decodeUpstreamError(resp.StatusCode, rawBody)
+	}
+	return rawBody, nil
 }
 
 func (c *Client) dialTarget(u *url.URL) (string, *tls.Config) {
