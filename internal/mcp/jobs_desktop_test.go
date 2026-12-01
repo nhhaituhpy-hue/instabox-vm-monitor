@@ -117,6 +117,8 @@ func TestExecStartJobLifecycleAndDesktopValidation(t *testing.T) {
 	probeRound := 0
 	state.execReply = func(cmd string) map[string]any {
 		switch {
+		case cmd == `printf %s "$HOME"`:
+			return map[string]any{"stdout": "/home/user", "stderr": "", "exitCode": 0}
 		case strings.HasPrefix(cmd, `disp=""`):
 			return map[string]any{"stdout": "display=:0\nxdotool=yes\nscrot=yes\nimport=no\nsudo=yes\n", "stderr": "", "exitCode": 0}
 		case strings.HasPrefix(cmd, "export DISPLAY="):
@@ -171,12 +173,12 @@ func TestExecStartJobLifecycleAndDesktopValidation(t *testing.T) {
 		t.Fatalf("launcher not detached: %+v", state.execCmds)
 	}
 	// run.sh carries the verbatim command + cwd
-	runSh := string(state.files["$HOME/.ibmon/jobs/"+started.Job.ID+"/run.sh"])
+	runSh := string(state.files["/home/user/.ibmon/jobs/"+started.Job.ID+"/run.sh"])
 	if !strings.Contains(runSh, "go build ./...") || !strings.Contains(runSh, "cd '/data/src'") {
 		t.Fatalf("run.sh wrong: %q", runSh)
 	}
 	// env.sh must be base64-wrapped
-	envSh := string(state.files["$HOME/.ibmon/jobs/"+started.Job.ID+"/env.sh"])
+	envSh := string(state.files["/home/user/.ibmon/jobs/"+started.Job.ID+"/env.sh"])
 	if !strings.Contains(envSh, "base64 -d") || !strings.Contains(envSh, "export FOO=") {
 		t.Fatalf("env.sh wrong: %q", envSh)
 	}

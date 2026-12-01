@@ -149,8 +149,18 @@ func (s *Server) StartJob(ctx context.Context, accountID, machineID string, in S
 	if in.MaxSeconds < 0 {
 		in.MaxSeconds = 0
 	}
+	// The files API requires absolute paths, so resolve $HOME in the guest
+	// before writing job files (jobDir must not embed the literal "$HOME").
+	homeRes, err := s.poller.ExecMachine(ctx, accountID, machineID, instabox.ExecInput{Cmd: "printf %s \"$HOME\"", TimeoutSeconds: 15})
+	if err != nil {
+		return nil, fmt.Errorf("resolve guest home: %w", err)
+	}
+	home := strings.TrimSpace(homeRes.Stdout)
+	if home == "" || !strings.HasPrefix(home, "/") {
+		return nil, fmt.Errorf("resolve guest home: unexpected %q", home)
+	}
 	jobID := "job_" + strings.ReplaceAll(crypto.NewUUID(), "-", "")[:20]
-	dir := jobDir(jobID)
+	dir := home + "/.ibmon/jobs/" + jobID
 
 	// run.sh holds the user command verbatim.
 	runScript := "cd " + cwdExpr(in.Cwd) + " || { echo " + shellQuote("ibmon: cwd not found: "+strings.TrimSpace(in.Cwd)) + " >&2; exit 1; }\n" + cmd + "\n"
