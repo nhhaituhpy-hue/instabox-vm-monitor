@@ -139,3 +139,5 @@ go vet ./...
 ```
 
 > Dev note (2026-12-02): workspace setup verified — Go build/test green on instabox fleet.
+
+<!-- webhook wiring test 2026-12-02 -->
